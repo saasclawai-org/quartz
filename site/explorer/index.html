@@ -139,7 +139,7 @@
     <script>
         const API = '/api/v1';
         let NAMES = {};      // address -> label (on-chain registry)
-        let MINER_ADDR = {}; // miner_id -> address
+        let MINER_ADDR = {}; let MINER_NAME = {}; // miner_id -> address / registry name
 
         async function fetchJSON(path) {
             const resp = await fetch(API + path);
@@ -161,16 +161,17 @@
                     if (!prev || (m.timestamp || 0) >= prev.ts) NAMES[m.from] = { label: parts.LABEL, ts: m.timestamp || 0 };
                 });
                 const miners = await fetchJSON('/miners');
-                (miners.miners || []).forEach(mn => { MINER_ADDR[mn.id] = mn.address; });
+                (miners.miners || []).forEach(mn => { MINER_ADDR[mn.id] = mn.address; MINER_NAME[mn.id] = mn.name; });
             } catch (e) { console.error('Names error:', e); }
         }
 
-        // Resolve miner_id -> "id · on-chain name" or "id · short address"
+        // Resolve miner_id -> "name · on-chain name" or "name · short address"
         function minerLabel(minerId) {
             if (!minerId) return '—';
             const addr = MINER_ADDR[minerId];
-            if (addr && NAMES[addr]) return `${minerId} · ${NAMES[addr].label}`;
-            if (addr) return `${minerId} · ${addr.slice(0, 8)}…`;
+            const who = MINER_NAME[minerId] || minerId;
+            if (addr && NAMES[addr]) return `${who} · ${NAMES[addr].label}`;
+            if (addr) return `${who} · ${addr.slice(0, 8)}…`;
             return minerId;
         }
 

@@ -102,6 +102,15 @@ DEMO_MINERS = [
     {"id": bytes([0xAA, 0xBB, 0xCC, 0x01, 0x00, 0x05]), "name": "heltec-002"},
 ]
 
+# Real hardware miners — every coinbase earned on real work. address =
+# live payout wallet (miner_id is the board's MAC-derived device id).
+REAL_MINERS = [
+    {"id": bytes([0x51, 0x71, 0x38, 0x32, 0x4D, 0x76]), "name": "esp32c3-001",
+     "address": "Qq82MvBbjUwhQ3BjD7Z9Rs8XGSc1JZmWgi"},
+    {"id": bytes([0x52, 0x32, 0x32, 0x36, 0x73, 0x39]), "name": "esp32c3-002",
+     "address": "R226s94zpHFzZwaRr3dnv9usBooC4YDsFd"},
+]
+
 
 # ============================================================
 # Message data-carrier helpers
@@ -1261,14 +1270,15 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
 
         elif path == '/api/v1/miners':
             miners = []
-            for m in DEMO_MINERS:
-                addr = hashlib.sha256(m['id']).hexdigest()[:34]
+            for m in DEMO_MINERS + REAL_MINERS:
+                addr = m.get('address') or hashlib.sha256(m['id']).hexdigest()[:34]
                 miners.append({
                     "id": m['id'].hex(),
                     "name": m['name'],
                     "address": addr,
                     "balance_qz": self.chain.balances.get(addr, 0) / 1e8,
                     "early_adopter": m['id'] in self.chain.known_miners,
+                    "simulated": 'address' not in m,
                 })
             self.json_response({"miners": miners, "count": len(miners)})
 
