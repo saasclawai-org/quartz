@@ -1,0 +1,286 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Quantum-Safe Cryptocurrency: Why ECDSA Fails and What Replaces It</title>
+<meta name="description" content="The NSA just urged an immediate post-quantum migration. Why ECDSA and Ed25519 fall to Shor's algorithm, which blockchains are actually quantum-safe, and how WOTS+ hash-based signatures work." />
+<link rel="canonical" href="https://quartzchain.net/quantum-safe-cryptocurrency.html" />
+<meta property="og:title" content="Quantum-Safe Cryptocurrency: Why ECDSA Fails and What Replaces It" />
+<meta property="og:description" content="Shor's algorithm breaks every ECDSA chain. A plain-English guide to the quantum threat, NIST post-quantum standards, and the chains already running quantum-safe signatures." />
+<meta property="og:url" content="https://quartzchain.net/quantum-safe-cryptocurrency.html" />
+<meta property="og:type" content="article" />
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #0a0a0f;
+    --fg: #e5e7eb;
+    --muted: #8892a8;
+    --line: #334155;
+    --accent: #00d4aa;
+    --quantum: #f59e0b;
+    --nofb: #ef4444;
+    --econ: #3b82f6;
+    --proto: #a855f7;
+  }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, sans-serif;
+  }
+  main {
+    max-width: 900px;
+    margin: 0 auto;
+    padding: 40px 20px;
+  }
+  h1 { color: var(--accent); line-height: 1.25; }
+  h2 { color: var(--fg); margin-top: 48px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+  h3 { color: var(--quantum); margin-top: 32px; }
+  p, li { color: var(--fg); }
+  .muted { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13px; }
+  th, td { padding: 10px; text-align: left; border-bottom: 1px solid var(--line); }
+  th { color: var(--accent); font-weight: 600; }
+  code { background: #1a1a2e; padding: 2px 6px; border-radius: 4px; font-size: 13px; }
+  .note { background: #1a1a2e; border-left: 4px solid var(--accent); padding: 16px; border-radius: 8px; margin: 16px 0; }
+  .warn { border-left-color: var(--nofb); }
+  .amber { border-left-color: var(--quantum); }
+  .blue { border-left-color: var(--econ); }
+  a { color: var(--accent); }
+  .good { color: var(--accent); font-weight: 600; }
+  .bad { color: var(--nofb); font-weight: 600; }
+  .mid { color: var(--quantum); font-weight: 600; }
+  .quartz-nav {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    background: rgba(10, 10, 15, 0.95);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid #2a2a3e;
+    padding: 0;
+  }
+  .quartz-nav-inner {
+    max-width: 1200px;
+    margin: 0 auto;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 20px;
+  }
+  .quartz-nav-logo {
+    color: #00d4aa;
+    text-decoration: none;
+    font-weight: 700;
+    font-size: 18px;
+  }
+  .quartz-nav-links {
+    display: flex;
+    gap: 24px;
+  }
+  .quartz-nav-links a {
+    color: #8888a0;
+    text-decoration: none;
+    font-size: 15px;
+    transition: color 0.2s;
+  }
+  .quartz-nav-links a:hover { color: #00d4aa; }
+  @media (max-width: 900px) {
+    .quartz-nav-toggle {
+      display: block;
+      background: none;
+      border: none;
+      cursor: pointer;
+      padding: 8px;
+    }
+    .quartz-nav-toggle span {
+      display: block;
+      width: 22px;
+      height: 2px;
+      background: #00d4aa;
+      margin: 4px 0;
+      transition: 0.2s;
+    }
+    .quartz-nav-links {
+      display: none;
+      position: absolute;
+      top: 100%;
+      left: 0;
+      right: 0;
+      background: rgba(10, 10, 15, 0.98);
+      flex-direction: column;
+      padding: 16px 20px;
+      gap: 12px;
+      border-bottom: 1px solid #2a2a3e;
+    }
+    .quartz-nav-links.open { display: flex; }
+  }
+@media (max-width: 640px) {
+            table { display: block; overflow-x: auto; }
+        }
+</style>
+<nav class="quartz-nav">
+  <div class="quartz-nav-inner">
+    <a href="/" class="quartz-nav-logo">🔮 Quartz</a>
+    <button class="quartz-nav-toggle" onclick="this.classList.toggle('open');this.parentElement.querySelector('.quartz-nav-links').classList.toggle('open')" aria-label="Menu"><span></span><span></span><span></span></button><div class="quartz-nav-links">
+      <a href="/hardware.html">Hardware</a>
+      <a href="/mining.html">Mining</a>
+      <a href="/energy.html">Energy</a>
+      <a href="/iot.html">IoT</a>
+      <a href="/meshtastic.html">Meshtastic</a>
+      <a href="/tokenomics.html">Tokenomics</a>
+      <a href="/agents.html">Agents</a>
+      <a href="/security.html">Security</a>
+      <a href="/quantum-safe-cryptocurrency.html" style="color:#00d4aa;font-weight:600">Quantum</a>
+      <a href="/bridge.html" style="color:#ff6b35;font-weight:600">Bridge</a>
+      <a href="/demos/">Demos</a><a href="/explorer/">Explorer</a><a href="/names.html">Names</a>
+      <a href="/wallet/">Wallet</a>
+      <a href="/download.html">Download</a><a href="/flash.html">Flasher</a><a href="/node.html">Node</a>
+      <a href="/setup.html" style="color:#00d4aa;font-weight:600">Setup</a>
+    </div>
+  </div>
+</nav>
+<main>
+<h1>Quantum-Safe Cryptocurrency: Why ECDSA Fails and What Replaces It</h1>
+<p style="color: var(--muted);">On December 2, 2026, the NSA told everyone holding sensitive data to accelerate the move to post-quantum cryptography — <em>immediately</em>. Here's what that actually means for cryptocurrencies, which chains survive, and why Quartz signed its first block with hash-based signatures from day one.</p>
+
+<div class="note amber">
+<strong style="color: var(--quantum);">⚡ Quartz is in public testnet — and we want you on it.</strong>
+<p>Everything described here is running on-chain today: real ESP32 hardware mining, WOTS+ wallet transactions, and a public explorer. We're actively welcoming <strong>testers</strong> (flash a device, mine, break things) and <strong>contributors</strong> (the firmware, protocol spec, and reference node are all MIT-licensed). Start at the <a href="/download.html">download page</a> or follow the <a href="/setup.html">setup guide</a>.</p>
+</div>
+
+<h2>The December 2026 NSA Advisory, In One Paragraph</h2>
+<p>The NSA, CISA, and the Office of the National Cyber Director jointly urged operators of National Security Systems to <a href="https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF" rel="nofollow noopener">immediately accelerate the transition to post-quantum cryptography (PQC)</a>, prioritizing the CNSA 2.0 algorithm suite. The trigger: recent undisclosed discoveries — responsibly disclosed by frontier-scale intelligence companies — affecting cryptographic systems <em>currently in use</em>, layered on top of steady quantum computing progress. The hardest part, they note, is firmware signatures and hardware roots of trust: crypto burned into silicon that can't be patched in the field.</p>
+<div class="note blue">
+<strong style="color: var(--econ);">Translation:</strong>
+<p>Governments don't move "immediately" for anything unless the math is genuinely uncomfortable. Whatever the classified briefing says, the public guidance is clear: if your security depends on elliptic-curve signatures, start migrating now.</p>
+</div>
+
+<h2>What Quantum Computers Actually Break</h2>
+<p>Two algorithms matter, and they break very different things:</p>
+<h3>Shor's algorithm — the killer</h3>
+<p>Shor's algorithm (1994) computes integer factorization and discrete logarithms in polynomial time on a quantum computer. That means it doesn't make RSA, ECDSA, or Ed25519 <em>weaker</em> — it makes them <span class="bad">totally broken</span>. Every cryptocurrency that signs transactions with elliptic-curve math — Bitcoin's ECDSA, Solana's and Cardano's Ed25519, Ethereum's secp256k1 — is holding a signed IOU to a future quantum computer.</p>
+<h3>Grover's algorithm — the nuisance</h3>
+<p>Grover's algorithm speeds up brute-force search quadratically. It doesn't break hash functions; it just halves their effective strength. SHA-256 preimage resistance drops from 256-bit to a still-comfortable 128-bit. <span class="good">Hash functions survive the quantum era.</span> This single fact is the foundation of every quantum-safe signature scheme.</p>
+
+<h2>Harvest Now, Forge Later</h2>
+<p>The blockchain version of "harvest now, decrypt later" is <strong>harvest now, forge later</strong>: a public key reveals everything an attacker needs — the address is derived from it. Any adversary can record public keys today and forge signatures once a cryptographically-relevant quantum computer exists.</p>
+<ul>
+  <li><strong>Already exposed:</strong> Every spent Bitcoin transaction reveals its public key permanently. Addresses that have sent funds at least once (and every P2PK output from Bitcoin's early years) have keys on-chain right now. Analysts estimate roughly a quarter of all BTC — including Satoshi's untouched ~1M coins — sits at quantum-exposed addresses.</li>
+  <li><strong>Exposed on first use:</strong> Even never-used addresses reveal their public key the moment you sign your first transaction. At that point, a quantum attacker watching the mempool can forge a competing signature before the block confirms.</li>
+  <li><strong>The asymmetric trap:</strong> Coins moved "safely" to a new address still get exposed on the move. There is no ECDSA escape hatch — only a hard protocol migration.</li>
+</ul>
+
+<h2>The Replacement Menu</h2>
+<p>NIST finalized its first post-quantum standards in 2024, and CNSA 2.0 tells you which ones the NSA actually trusts:</p>
+<table>
+  <tr><th>Scheme</th><th>Type</th><th>Quantum-safe</th><th>Signature size</th><th>Notes</th></tr>
+  <tr><td>ECDSA (P-256)</td><td>Elliptic curve</td><td class="bad">❌ Shor</td><td>~64 B</td><td>Bitcoin, Ethereum. 15+ years battle-tested — against classical attackers.</td></tr>
+  <tr><td>Ed25519</td><td>Elliptic curve</td><td class="bad">❌ Shor</td><td>~64 B</td><td>Solana, Cardano, SSH. Same discrete-log math, same fate.</td></tr>
+  <tr><td>ML-DSA (Dilithium)</td><td>Lattice (FIPS 204)</td><td class="good">✅</td><td>~2.4–4.6 KB</td><td>NIST primary standard. CNSA 2.0 approved (ML-DSA-87).</td></tr>
+  <tr><td>Falcon</td><td>Lattice</td><td class="good">✅</td><td>~0.7 KB</td><td>Small sigs, tricky floating-point signing. Algorand transitioning to it.</td></tr>
+  <tr><td>SLH-DSA (SPHINCS+)</td><td>Hash-based (FIPS 205)</td><td class="good">✅</td><td>~8–49 KB</td><td>Stateless hash-based. Conservative: security rests on hash functions alone.</td></tr>
+  <tr><td>LMS / XMSS</td><td>Hash-based, stateful (SP 800-208)</td><td class="good">✅</td><td>~1–4 KB</td><td>The NSA's pick for firmware signing under CNSA 2.0.</td></tr>
+  <tr><td>WOTS+</td><td>Hash-based</td><td class="good">✅</td><td>~2–4 KB</td><td>The one-time building block underneath XMSS and SPHINCS+. Quartz's wallet signature.</td></tr>
+</table>
+<p class="muted">Notice the pattern in the last three rows: when the NSA wants signatures that survive everything, including the things it won't say out loud, it reaches for <strong>hash-based signatures</strong> — the same family Quartz uses.</p>
+
+<h2>Which Chains Are Actually Quantum-Safe Today?</h2>
+<p>Most "we'll migrate later" roadmaps assume a painless swap. The honest scorecard is short:</p>
+<table>
+  <tr><th>Chain</th><th>Signature today</th><th>Quantum-safe?</th></tr>
+  <tr><td>Bitcoin</td><td>ECDSA</td><td class="bad">❌ Needs protocol-level migration</td></tr>
+  <tr><td>Ethereum</td><td>ECDSA (BLS on consensus)</td><td class="bad">❌ Roadmap discussions only</td></tr>
+  <tr><td>Solana</td><td>Ed25519</td><td class="bad">❌</td></tr>
+  <tr><td>QRL</td><td>XMSS (hash-based)</td><td class="good">✅ Since 2018</td></tr>
+  <tr><td>IOTA</td><td>Lamport one-time</td><td class="good">✅ (hash-based, one-time discipline)</td></tr>
+  <tr><td>Algorand</td><td>Ed25519 → Falcon transition</td><td class="mid">⚠️ In progress</td></tr>
+  <tr><td>Cellframe</td><td>Lattice-based</td><td class="good">✅</td></tr>
+  <tr><td>Quartz</td><td>WOTS+ (SHA-256 only)</td><td class="good">✅ Native, day one</td></tr>
+</table>
+<p>That's the entire honest list. A "quantum-resistant" category tag on a price aggregator is not an architecture review — check which signature actually signs transactions.</p>
+
+<h2>Why Quartz Chose WOTS+</h2>
+<p>Quartz runs on $5 ESP32 microcontrollers, and the signature choice follows the hardware:</p>
+<div class="note">
+<strong>Hash-based fits the silicon.</strong>
+<p>ESP32s ship with a hardware SHA-256 accelerator. WOTS+ needs exactly one primitive — SHA-256 — and nothing else. No lattice arithmetic libraries, no floating-point units (Falcon needs them for signing), no big RAM buffers. The crypto uses the part of the chip that's already fastest.</p>
+</div>
+<div class="note">
+<strong>Smallest possible trust base.</strong>
+<p>WOTS+ security rests on the second-preimage resistance of SHA-256. That's it. Shor's algorithm has nothing algebraic to attack — no periods to find, no discrete logs to extract. If SHA-256 holds, the signatures hold.</p>
+</div>
+<div class="note">
+<strong>Aligned with CNSA 2.0's own advice.</strong>
+<p>When the NSA says "prioritize quantum-resistant firmware signatures and hardware roots of trust," it points at LMS/XMSS — hash-based schemes. Quartz applies the same hash-based class to wallets, with the one-time discipline enforced by the wallet protocol itself.</p>
+</div>
+<h3>The honest trade-offs</h3>
+<div class="note warn">
+<strong>One-time means one-time.</strong>
+<p>WOTS+ keys must never sign twice. Key reuse shrinks the security margin dramatically. Quartz's wallet derives fresh one-time keys per transaction and tracks usage — but this discipline is the price of hash-based security, everywhere it's deployed.</p>
+</div>
+<div class="note amber">
+<strong>Bigger signatures, newer schemes.</strong>
+<p>A WOTS+ signature is ~2–4 KB instead of ECDSA's 64 bytes, and the whole PQC family is younger than elliptic curves. ECDSA earned 15+ years of real-world scrutiny; hash-based signing is the conservative <em>mathematical</em> choice but the newer <em>operational</em> one. Every chain on the quantum-safe list above lives with this trade-off.</p>
+</div>
+
+<h2>What You Should Actually Do</h2>
+<ul>
+  <li><strong>Hold coins on ECDSA chains?</strong> Follow the chain's official migration guidance when it comes. Long-term holdings at never-spent addresses are the last to be exposed; coins at reused or P2PK addresses are exposed today. Don't panic-move — mempool-watching attacks aren't real yet — but don't assume "later" is forever.</li>
+  <li><strong>Building something that must outlive 2030?</strong> Spec ML-DSA, SLH-DSA, or LMS/XMSS now. The NSA advisory's step one is a cryptographic inventory — count your ECDSA dependencies before someone else counts them for you.</li>
+  <li><strong>Want to see a quantum-safe chain in the wild?</strong> Quartz is in public testnet now — <a href="/download.html">flash a device and mine</a>, read the <a href="/security.html">security model</a>, or watch blocks sign with WOTS+ on the <a href="/explorer/">explorer</a>. Testers and contributors welcome.</li>
+</ul>
+
+<h2>FAQ</h2>
+<h3 id="faq1">Which cryptocurrencies are quantum-safe?</h3>
+<p>As of December 2026, the chains signing transactions with quantum-resistant signatures today: QRL (XMSS), IOTA (Lamport), Cellframe (lattice), and Quartz (WOTS+). Algorand is mid-transition to Falcon. Bitcoin, Ethereum, and Solana all still use elliptic-curve signatures that a quantum computer would break.</p>
+<h3 id="faq2">Is Bitcoin vulnerable to quantum computers?</h3>
+<p>Yes, at the signature layer. Bitcoin's ECDSA keys fall to Shor's algorithm. About a quarter of the supply — early P2PK outputs and reused addresses — has public keys already exposed on-chain. Bitcoin has no deployed migration path yet; any fix requires a coordinated protocol change.</p>
+<h3 id="faq3">Can quantum computers break SHA-256?</h3>
+<p>No. Grover's algorithm only halves the effective strength (256-bit → 128-bit preimage security), which remains infeasible to attack. That's why every post-quantum signature standard is built on hash functions — and why Quartz builds wallets on SHA-256 alone.</p>
+<h3 id="faq4">What is WOTS+?</h3>
+<p>WOTS+ (Winternitz One-Time Signature Plus) is a hash-based signature scheme. It generates a signature by iterating SHA-256 through hash chains, so security depends only on the hash function — no number theory for Shor's algorithm to exploit. Each key signs exactly once; fresh keys are derived per transaction. It's the core primitive inside NIST-standardized schemes like XMSS and SPHINCS+.</p>
+<h3 id="faq5">Why did the NSA issue a post-quantum warning in December 2026?</h3>
+<p>The NSA, CISA, and ONCD jointly urged immediate acceleration of PQC adoption after frontier intelligence companies made classified-in-detail discoveries affecting cryptography currently in use — on top of steady quantum hardware progress. The advisory prioritizes CNSA 2.0 algorithms and specifically flags firmware signatures and hardware roots of trust as urgent, since they can't be patched in the field.</p>
+<h3 id="faq6">When will quantum computers break ECDSA?</h3>
+<p>Nobody knows, and "years away" has been shrinking for a decade. Breaking ECDSA needs millions of error-corrected physical qubits; machines today have hundreds of noisy ones. But the NSA's own guidance no longer says "wait" — it says inventory now, because the harvest phase already happened and migration takes years.</p>
+<h3 id="faq7">What are hash-based signatures?</h3>
+<p>Signature schemes whose security relies purely on hash functions (like SHA-256) rather than factoring or discrete logarithms. They're the oldest quantum-resistant approach (Lamport, 1979), the basis of NIST's SPHINCS+ and SP 800-208 standards, and the family the NSA trusts for firmware signing under CNSA 2.0.</p>
+<h3 id="faq8">Is Quartz live?</h3>
+<p>Quartz is in public testnet: real ESP32 hardware mining, a live block explorer, and the wallet PWA are running today — WOTS+ signatures aren't a whitepaper promise here, they sign testnet blocks right now. Testers and contributors are welcome; the firmware, protocol spec, and reference node are MIT-licensed, and the <a href="/setup.html">setup guide</a> walks you from box to mining.</p>
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {"@type": "Question", "name": "Which cryptocurrencies are quantum-safe?", "acceptedAnswer": {"@type": "Answer", "text": "As of December 2026, chains signing transactions with quantum-resistant signatures today include QRL (XMSS), IOTA (Lamport), Cellframe (lattice), and Quartz (WOTS+). Algorand is mid-transition to Falcon. Bitcoin, Ethereum, and Solana still use elliptic-curve signatures that a quantum computer would break."}},
+    {"@type": "Question", "name": "Is Bitcoin vulnerable to quantum computers?", "acceptedAnswer": {"@type": "Answer", "text": "Yes, at the signature layer. Bitcoin's ECDSA keys fall to Shor's algorithm, and roughly a quarter of the supply has public keys already exposed on-chain through early P2PK outputs and reused addresses. No migration path is deployed yet."}},
+    {"@type": "Question", "name": "Can quantum computers break SHA-256?", "acceptedAnswer": {"@type": "Answer", "text": "No. Grover's algorithm only halves effective preimage strength from 256-bit to 128-bit, which remains infeasible. Every post-quantum signature standard is built on hash functions for this reason."}},
+    {"@type": "Question", "name": "What is WOTS+?", "acceptedAnswer": {"@type": "Answer", "text": "WOTS+ (Winternitz One-Time Signature Plus) is a hash-based signature scheme whose security depends only on SHA-256 hash chains — no algebraic structure for Shor's algorithm to attack. Each key signs exactly once. It is the core primitive inside NIST-standardized schemes like XMSS and SPHINCS+."}},
+    {"@type": "Question", "name": "Why did the NSA issue a post-quantum warning in December 2026?", "acceptedAnswer": {"@type": "Answer", "text": "The NSA, CISA, and ONCD jointly urged immediate acceleration of post-quantum cryptography adoption after frontier intelligence companies responsibly disclosed discoveries affecting cryptography currently in use, on top of quantum computing progress. The advisory prioritizes CNSA 2.0 and flags firmware signatures and hardware roots of trust as urgent."}},
+    {"@type": "Question", "name": "When will quantum computers break ECDSA?", "acceptedAnswer": {"@type": "Answer", "text": "Unknown. Breaking ECDSA requires millions of error-corrected physical qubits versus hundreds of noisy qubits today. But the NSA's December 2026 guidance says inventory and migrate now, because adversaries already harvest exposed keys and migrations take years."}},
+    {"@type": "Question", "name": "What are hash-based signatures?", "acceptedAnswer": {"@type": "Answer", "text": "Signature schemes whose security relies purely on hash functions like SHA-256 rather than factoring or discrete logarithms. Proposed by Lamport in 1979, they underpin NIST's SPHINCS+ and SP 800-208 standards and are the family the NSA trusts for firmware signing under CNSA 2.0."}},
+    {"@type": "Question", "name": "Is Quartz live?", "acceptedAnswer": {"@type": "Answer", "text": "Quartz is in public testnet: real ESP32 hardware mining, a live block explorer, and the wallet PWA are running today, with WOTS+ signatures signing testnet blocks now. Testers and contributors are welcome — the firmware, protocol spec, and reference node are MIT-licensed."}}
+  ]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "Article",
+  "headline": "Quantum-Safe Cryptocurrency: Why ECDSA Fails and What Replaces It",
+  "description": "Why Shor's algorithm breaks ECDSA and Ed25519, which blockchains are quantum-safe today, and how WOTS+ hash-based signatures work.",
+  "datePublished": "2026-12-03",
+  "dateModified": "2026-12-03",
+  "author": {"@type": "Organization", "name": "Quartz"},
+  "publisher": {"@type": "Organization", "name": "Quartz"},
+  "mainEntityOfPage": "https://quartzchain.net/quantum-safe-cryptocurrency.html"
+}
+</script>
+
+<p style="text-align: center; margin-top: 48px;">
+  <a href="/security.html">← Security Model</a> · <a href="/download.html">Run a Node</a> · <a href="/">Back to Quartz</a>
+</p>
+
+</main>
+    <div style="border-top: 1px solid var(--border, #e5e7eb); margin-top: 48px; padding: 24px 20px; text-align: center; color: var(--muted, #6b7280); font-size: 14px;">🔮 Quartz (QZ) · Open source · <a href="https://github.com/saasclawai-org/quartz" style="color: var(--accent, #f59e0b);">GitHub</a> · <a href="/terms.html" style="color: var(--muted, #6b7280);">Terms &amp; Disclaimers</a></div>
+

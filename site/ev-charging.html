@@ -17,8 +17,11 @@
         .readings-table th { background: var(--surface); color: var(--accent); padding: 10px 14px; text-align: left; border-bottom: 2px solid var(--border); font-size: 13px; position: sticky; top: 0; }
         .readings-table td { padding: 10px 14px; border-bottom: 1px solid var(--border); color: var(--text); font-family: var(--mono); font-size: 13px; }
         .readings-table tr:hover td { background: var(--surface); }
-    </style>
-</head>
+    @media (max-width: 640px) {
+            table { display: block; overflow-x: auto; }
+        }
+</style>
+<script>window.fathom = window.fathom || {q: [["set","siteId","to1b70cl"],["trackPageview"]]};</script><script src="https://analytics.saasclaw.ai/tracker.js" defer id="fathom-script"></script></head>
 <body>
     <div class="crystal-bg"></div>
     <nav class="quartz-nav">
@@ -38,7 +41,7 @@
     </div>
 
     <div class="container" style="padding-bottom: 60px;">
-        <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:12px;margin:24px 0;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:12px;margin:24px 0;">
             <div class="stat-card"><div class="stat-label">Sessions</div><div class="stat-value" id="sessions" style="font-size:28px">—</div></div>
             <div class="stat-card"><div class="stat-label">Total kWh</div><div class="stat-value" id="totalkWh">—</div></div>
             <div class="stat-card"><div class="stat-label">Revenue (QZ)</div><div class="stat-value" id="revenue">—</div></div>
@@ -71,7 +74,9 @@ python3 ev_charging_demo.py \\
 
     <footer style="border-top:1px solid var(--border);padding:30px 20px;text-align:center;color:var(--muted);font-size:14px;">
         <p>🔮 Quartz (QZ) — Charging receipts on the blockchain, not in a database.</p>
-    </footer>
+    
+            <p style="margin-top: 10px;"><a href="https://github.com/saasclawai-org/quartz" style="color: var(--accent, #f59e0b);">Source on GitHub</a></p>
+        </footer>
 
     <script>
         const API = 'https://quartzchain.net/api/v1/messages';

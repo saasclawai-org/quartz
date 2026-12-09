@@ -35,7 +35,7 @@
         .readings-table td { padding: 10px 14px; border-bottom: 1px solid var(--border); color: var(--text); font-family: var(--mono); font-size: 13px; }
         .readings-table tr:hover td { background: var(--surface); }
     </style>
-</head>
+<script>window.fathom = window.fathom || {q: [["set","siteId","to1b70cl"],["trackPageview"]]};</script><script src="https://analytics.saasclaw.ai/tracker.js" defer id="fathom-script"></script></head>
 <body>
     <div class="crystal-bg"></div>
     <nav class="quartz-nav">
@@ -92,7 +92,9 @@ python3 parking_demo.py --mode pay --terminal \\
 
     <footer style="border-top:1px solid var(--border);padding:30px 20px;text-align:center;color:var(--muted);font-size:14px;">
         <p>🔮 Quartz (QZ) — Parking data on the blockchain, not in a server.</p>
-    </footer>
+    
+            <p style="margin-top: 10px;"><a href="https://github.com/saasclawai-org/quartz" style="color: var(--accent, #f59e0b);">Source on GitHub</a></p>
+        </footer>
 
     <script>
         const API = 'https://quartzchain.net/api/v1/messages';

@@ -1,13 +1,13 @@
 {
   "name": "Quartz Miner (app update)",
-  "version": "0.4.16",
+  "version": "0.4.20",
   "new_install_prompt_erase": false,
   "builds": [
     {
       "chipFamily": "ESP32",
       "parts": [
         {
-          "path": "../../firmware/quartz-app-v0892.bin",
+          "path": "../../firmware/quartz-app-v08912.bin",
           "offset": 131072
         }
       ]
@@ -16,11 +16,11 @@
       "chipFamily": "ESP32-C3",
       "parts": [
         {
-          "path": "../../firmware/quartz-app-v0892-c3.bin",
+          "path": "../../firmware/quartz-app-v08912-c3.bin",
           "offset": 131072
         }
       ]
     }
   ],
-  "notes": "0.4.16 (v089.2): classic ESP32 GATT table fix — service discoverable + stats CCCD. Preserves wallet + WiFi."
+  "notes": "0.4.20 (v089.12): relay over BLE chars on C3 + classic (0A0C status, 0A0D commands). Preserves wallet + WiFi."
 }

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://quartzchain.net/</loc><lastmod>2026-12-03</lastmod><priority>1.0</priority></url>
+  <url><loc>https://quartzchain.net/download.html</loc><lastmod>2026-09-11</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/mining.html</loc><lastmod>2026-08-30</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/architecture.html</loc><lastmod>2026-08-30</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/hardware.html</loc><lastmod>2026-08-30</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/tokenomics.html</loc><lastmod>2026-08-30</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/security.html</loc><lastmod>2026-08-30</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/quantum-safe-cryptocurrency.html</loc><lastmod>2026-12-03</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/agents.html</loc><lastmod>2026-08-30</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/node.html</loc><lastmod>2026-08-30</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/setup.html</loc><lastmod>2026-09-10</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/faucet.html</loc><lastmod>2026-09-02</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/names.html</loc><lastmod>2026-08-30</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/bridge.html</loc><lastmod>2026-08-30</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/iot.html</loc><lastmod>2026-08-31</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/energy.html</loc><lastmod>2026-08-30</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/parking.html</loc><lastmod>2026-08-30</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/cold-chain.html</loc><lastmod>2026-08-30</lastmod><priority>0.6</priority></url>
+  <url><loc>https://quartzchain.net/ev-charging.html</loc><lastmod>2026-08-30</lastmod><priority>0.6</priority></url>
+  <url><loc>https://quartzchain.net/meshtastic.html</loc><lastmod>2026-08-30</lastmod><priority>0.6</priority></url>
+  <url><loc>https://quartzchain.net/paywall.html</loc><lastmod>2026-08-31</lastmod><priority>0.6</priority></url>
+  <url><loc>https://quartzchain.net/piezoelectric-harvesting.html</loc><lastmod>2026-08-30</lastmod><priority>0.6</priority></url>
+  <url><loc>https://quartzchain.net/qr.html</loc><lastmod>2026-08-31</lastmod><priority>0.6</priority></url>
+  <url><loc>https://quartzchain.net/water-meter.html</loc><lastmod>2026-08-30</lastmod><priority>0.6</priority></url>
+  <url><loc>https://quartzchain.net/wiring.html</loc><lastmod>2026-08-30</lastmod><priority>0.6</priority></url>
+  <url><loc>https://quartzchain.net/flash.html</loc><lastmod>2026-09-11</lastmod><priority>0.6</priority></url>
+  <url><loc>https://quartzchain.net/terms.html</loc><lastmod>2026-08-30</lastmod><priority>0.6</priority></url>
+  <url><loc>https://quartzchain.net/wallet/</loc><lastmod>2026-09-05</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/explorer/</loc><lastmod>2026-08-19</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/demos/</loc><lastmod>2026-09-05</lastmod><priority>0.5</priority></url>
+  <url><loc>https://quartzchain.net/demos/llm.html</loc><lastmod>2026-09-05</lastmod><priority>0.5</priority></url>
+  <url><loc>https://quartzchain.net/demos/paywall.html</loc><lastmod>2026-08-31</lastmod><priority>0.5</priority></url>
+  <url><loc>https://quartzchain.net/demos/relay.html</loc><lastmod>2026-09-05</lastmod><priority>0.5</priority></url>
+</urlset>

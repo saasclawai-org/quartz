@@ -30,8 +30,11 @@
         .lookup-box button { background:var(--accent);color:#04110d;border:none;border-radius:8px;padding:12px 22px;font-weight:700;font-size:14px;cursor:pointer; }
         .lookup-result { background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px 16px;margin-top:12px;font-family:var(--mono);font-size:13px;display:none; }
         code.inline { background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:2px 6px;font-family:var(--mono);font-size:12px;color:var(--accent); }
-    </style>
-</head>
+    @media (max-width: 640px) {
+            table { display: block; overflow-x: auto; }
+        }
+</style>
+<script>window.fathom = window.fathom || {q: [["set","siteId","to1b70cl"],["trackPageview"]]};</script><script src="https://analytics.saasclaw.ai/tracker.js" defer id="fathom-script"></script></head>
 <body>
     <div class="crystal-bg"></div>
     <nav class="quartz-nav">
@@ -57,7 +60,7 @@
         </div>
         <div class="lookup-result" id="lookupResult"></div>
 
-        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin:24px 0;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:24px 0;">
             <div class="stat-card" style="background:var(--card);border:1px solid var(--border);border-radius:12px;padding:20px;text-align:center;">
                 <div style="font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:0.08em;">Named Addresses</div>
                 <div style="font-size:32px;font-weight:800;color:var(--accent);margin:8px 0;" id="statNames">—</div>
@@ -98,7 +101,9 @@ python3 name_register.py --lookup YOUR_ADDRESS
 
     <footer style="border-top:1px solid var(--border);padding:30px 20px;text-align:center;color:var(--muted);font-size:14px;">
         <p>🔮 Quartz (QZ) — Names on the blockchain, not in a database.</p>
-    </footer>
+    
+            <p style="margin-top: 10px;"><a href="https://github.com/saasclawai-org/quartz" style="color: var(--accent, #f59e0b);">Source on GitHub</a></p>
+        </footer>
 
     <script>
         const API = '/api/v1';

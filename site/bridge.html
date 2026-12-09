@@ -155,8 +155,11 @@
             font-size: 13px;
             color: var(--accent);
         }
-    </style>
-</head>
+    @media (max-width: 640px) {
+            table { display: block; overflow-x: auto; min-width: 0; }
+        }
+</style>
+<script>window.fathom = window.fathom || {q: [["set","siteId","to1b70cl"],["trackPageview"]]};</script><script src="https://analytics.saasclaw.ai/tracker.js" defer id="fathom-script"></script></head>
 <body>
     <div class="crystal-bg"></div>
 
@@ -528,7 +531,9 @@ sudo systemctl start helium-miner  # or lora-pkt-fwd</div>
             <a href="/bridge.html" style="color: var(--muted); text-decoration: none;">Bridge</a>
         </p>
         <p style="margin-top: 12px; font-size: 12px;">MIT Licensed · No premine · No ICO · No VC</p>
-    </footer>
+    
+            <p style="margin-top: 10px;"><a href="https://github.com/saasclawai-org/quartz" style="color: var(--accent, #f59e0b);">Source on GitHub</a></p>
+        </footer>
 
 </body>
 </html>

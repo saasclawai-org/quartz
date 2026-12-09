@@ -108,8 +108,11 @@
         .comparison-grid .col ul li::before { content: '▸ '; }
         .comparison-grid .col.helium ul li::before { color: var(--orange); }
         .comparison-grid .col.quartz ul li::before { color: var(--accent); }
-    </style>
-</head>
+    @media (max-width: 640px) {
+            table { display: block; overflow-x: auto; min-width: 0; }
+        }
+</style>
+<script>window.fathom = window.fathom || {q: [["set","siteId","to1b70cl"],["trackPageview"]]};</script><script src="https://analytics.saasclaw.ai/tracker.js" defer id="fathom-script"></script></head>
 <body>
     <div class="crystal-bg"></div>
 
@@ -178,6 +181,15 @@
                     <p>QR payment system triggers a GPIO pin when payment is received. Pay in QZ → relay opens. Already implemented in the firmware.</p>
                     <p style="margin-top:8px"><a href="/qr.html">🖨 Generate a printable pay sticker →</a></p>
                 </div>
+            </div>
+
+            <div style="margin-top: 24px; padding: 20px 24px; border: 2px solid var(--accent); border-radius: 12px; background: var(--accent-dim); text-align: center;">
+                <h3 style="margin: 0;">Have an ESP32 sitting in a drawer?</h3>
+                <p style="margin: 8px 0 14px; color: var(--muted);">Flash the Quartz firmware and it starts mining testnet QZ on your WiFi — minutes, not hours. No signup, no cloud. Boards are mining right now.</p>
+                <p style="margin: 0;">
+                    <a href="/download.html" style="display: inline-block; padding: 10px 22px; background: var(--accent); color: #fff; text-decoration: none; border-radius: 8px; font-weight: 600;">⬇ Flash your board</a>
+                    &nbsp; <a href="/setup.html" style="color: var(--accent); text-decoration: none;">Setup guide →</a>
+                </p>
             </div>
         </section>
 
@@ -563,6 +575,18 @@ python3 pay_demo.py \
             </table>
         </section>
 
+        <!-- Closing CTA -->
+        <section style="padding: 40px 0 20px;">
+            <div style="padding: 28px; border: 2px solid var(--accent); border-radius: 12px; background: var(--accent-dim); text-align: center;">
+                <h2 style="margin: 0 0 10px;">Start mining on your own hardware</h2>
+                <p style="margin: 0 0 16px; color: var(--muted);">An ESP32 ($5–20 depending on board), the Quartz firmware, and your WiFi. The testnet is live — boards are earning right now.</p>
+                <p style="margin: 0;">
+                    <a href="/download.html" style="display: inline-block; padding: 12px 26px; background: var(--accent); color: #fff; text-decoration: none; border-radius: 8px; font-weight: 600;">⬇ Download the firmware</a>
+                    &nbsp;·&nbsp; <a href="/setup.html" style="color: var(--accent); text-decoration: none;">Setup guide</a> · <a href="/hardware.html" style="color: var(--accent); text-decoration: none;">Supported boards</a>
+                </p>
+            </div>
+        </section>
+
     </div>
 
     <!-- Footer -->
@@ -577,7 +601,9 @@ python3 pay_demo.py \
             <a href="/setup.html" style="color: var(--muted); text-decoration: none;">Setup</a>
         </p>
         <p style="margin-top: 12px; font-size: 12px;">MIT Licensed · No premine · No ICO · No VC</p>
-    </footer>
+    
+            <p style="margin-top: 10px;"><a href="https://github.com/saasclawai-org/quartz" style="color: var(--accent, #f59e0b);">Source on GitHub</a></p>
+        </footer>
 
 </body>
 </html>

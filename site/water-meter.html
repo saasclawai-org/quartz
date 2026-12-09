@@ -59,8 +59,11 @@
             position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
             color: var(--muted); font-size: 15px;
         }
-    </style>
-</head>
+    @media (max-width: 640px) {
+            table { display: block; overflow-x: auto; }
+        }
+</style>
+<script>window.fathom = window.fathom || {q: [["set","siteId","to1b70cl"],["trackPageview"]]};</script><script src="https://analytics.saasclaw.ai/tracker.js" defer id="fathom-script"></script></head>
 <body>
     <div class="crystal-bg"></div>
     <nav class="quartz-nav">
@@ -80,7 +83,7 @@
     </div>
 
     <div class="container" style="padding-bottom: 60px;">
-        <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:12px;margin:24px 0;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:12px;margin:24px 0;">
             <div class="stat-card"><div class="stat-label">Total Volume</div><div class="stat-value" id="totalVol">—</div></div>
             <div class="stat-card"><div class="stat-label">Current Flow</div><div class="stat-value" id="curFlow">—</div></div>
             <div class="stat-card"><div class="stat-label">Readings</div><div class="stat-value" id="totalReadings" style="font-size:28px">—</div></div>
@@ -114,7 +117,9 @@ python3 water_meter_demo.py --device wm-002 --location my-home --simulated --int
 
     <footer style="border-top:1px solid var(--border);padding:30px 20px;text-align:center;color:var(--muted);font-size:14px;">
         <p>🔮 Quartz (QZ) — Water billing on the blockchain, not in a database.</p>
-    </footer>
+    
+            <p style="margin-top: 10px;"><a href="https://github.com/saasclawai-org/quartz" style="color: var(--accent, #f59e0b);">Source on GitHub</a></p>
+        </footer>
 
     <script>
         const API = 'https://quartzchain.net/api/v1/messages';

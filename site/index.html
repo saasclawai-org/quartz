@@ -6,7 +6,7 @@
     <title>Quartz (QZ) — Off-Grid Crypto Mining</title>
     <meta name="description" content="Quartz is a quantum-safe, hardware-bound cryptocurrency with better security economics than Bitcoin at 1/6,000th the energy cost. Mine on $5 ESP32 devices. WOTS+ wallets. PUF mining. ESP-NOW + LoRa mesh. Tor node.">
     <link rel="stylesheet" href="/css/quartz.css">
-</head>
+<script>window.fathom = window.fathom || {q: [["set","siteId","to1b70cl"],["trackPageview"]]};</script><script src="https://analytics.saasclaw.ai/tracker.js" defer id="fathom-script"></script></head>
 <body>
     <div class="crystal-bg"></div>
 
@@ -23,6 +23,7 @@
           <a href="/architecture.html">Architecture</a>
           <a href="/agents.html">Agents</a>
           <a href="/security.html">Security</a>
+          <a href="/quantum-safe-cryptocurrency.html" style="color:#f59e0b;font-weight:600">Quantum</a>
           <a href="/bridge.html" style="color:#ff6b35;font-weight:600">Bridge</a>
           <a href="/demos/">Demos</a><a href="/explorer/">Explorer</a><a href="/names.html">Names</a>
           <a href="/wallet/">Wallet</a>
@@ -64,7 +65,7 @@
                 <div class="card"><div class="icon">🔐</div><h3>PUF Hardware Binding</h3><p>SRAM PUF reads genuine silicon entropy on cold boot. Unique per chip, unclonable, not stored anywhere. No PUF = no valid block.</p></div>
                 <div class="card"><div class="icon">🚫</div><h3>GPU-Proof</h3><p>Every block needs a PUF attestation response that only a physical ESP32 can produce. A GPU farm with zero chips produces zero blocks.</p></div>
                 <div class="card"><div class="icon">💚</div><h3>Ultra Low Power</h3><p>ESP32 draws 1.2W while mining. That's less than a phone charger. Solar, wind, USB — if it produces 1.2W, it can mine Quartz.</p></div>
-                <div class="card"><div class="icon">🛡️</div><h3>Quantum-Safe Wallets</h3><p>WOTS+ hash-based signatures. Immune to Shor's algorithm. No elliptic curves to break when quantum computers arrive.</p></div>
+                <div class="card"><div class="icon">🛡️</div><h3>Quantum-Safe Wallets</h3><p>WOTS+ hash-based signatures. Immune to Shor's algorithm. No elliptic curves to break when quantum computers arrive. <a href="/quantum-safe-cryptocurrency.html">Why WOTS+ →</a></p></div>
                 <div class="card"><div class="icon">📡</div><h3>ESP-NOW + LoRa Mesh</h3><p>ESP-NOW for LAN clusters (~200m, ~15 TPS ceiling, zero extra hardware). LoRa for WAN backbone (2–15km, off-grid). Mine with no internet at all.</p></div>
                 <div class="card"><div class="icon">🧅</div><h3>Tor Hidden Service</h3><p>Node reachable via Tor onion address. Privacy at the network layer — the strongest opsec for IoT money.</p></div>
                 <div class="card"><div class="icon">🔧</div><h3>Open Source</h3><p>Firmware, protocol spec, reference node — all MIT licensed. No closed-source consensus, no proprietary tooling.</p></div>
@@ -120,6 +121,12 @@
                     <p>Quantum-safe WOTS+ wallets, hardware attestation, slashing, and anti-emulator defenses.</p>
                     <p style="color:var(--accent);font-size:14px;font-weight:600;margin-top:12px;">Learn more →</p>
                 </a>
+                <a href="/quantum-safe-cryptocurrency.html" class="card" style="text-decoration:none;color:inherit;border-color:#f59e0b;">
+                    <div class="icon">⚛️</div>
+                    <h3>Quantum-Safe Guide <span style="font-size:12px;color:#f59e0b;">NEW</span></h3>
+                    <p>Why ECDSA dies to Shor's algorithm, which chains actually survive, and how WOTS+ hash-based signatures work — a plain-English guide built on the December 2026 NSA advisory.</p>
+                    <p style="color:#f59e0b;font-size:14px;font-weight:600;margin-top:12px;">Read the guide →</p>
+                </a>
                 <a href="/bridge.html" class="card" style="text-decoration:none;color:inherit;border-color: var(--orange);">
                     <div class="icon">📡</div>
                     <h3>Bridge <span style="font-size:12px;color:var(--orange);">NEW</span></h3>
@@ -151,7 +158,7 @@
     <!-- Footer -->
     <footer>
         <div class="container">
-            <p>🔮 Quartz (QZ) · MIT License · No premine · No ICO · No dev fund · <a href="/terms.html" style="color: var(--muted);">Terms & Disclaimers</a></p>
+            <p>🔮 Quartz (QZ) · MIT License · No premine · No ICO · No dev fund · <a href="https://github.com/saasclawai-org/quartz" style="color: var(--muted);">GitHub</a> · <a href="/terms.html" style="color: var(--muted);">Terms & Disclaimers</a></p>
             <p style="margin-top: 8px; font-size: 12px;">Quantum-safe wallets. Hardware-bound mining. $15 entry cost.</p>
             <p style="margin-top: 12px; font-size: 11px; color: var(--muted); max-width: 600px;">Quartz is a decentralized, open-source protocol. No entity controls, issues, or redeems QZ. This website provides information and non-custodial tools only. Nothing here is financial advice. QZ has no guaranteed value.</p>
         </div>
