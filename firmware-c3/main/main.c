@@ -257,6 +257,16 @@ static void console_task(void *pvParameters) {
 
     for (;;) {
         char ch;
+        /* v089.14 (GH #2 follow-up): while the wallet is unconfirmed, the
+         * mining_task confirm loop owns stdin ('confirm'/'pin'/'wifi'/help
+         * all live there). Two readers on one fd split keystrokes between
+         * them — serial 'confirm' could never assemble a full line, which
+         * blocked first-boot provisioning for anyone without the app.
+         * Defer this reader until the seed is confirmed. */
+        if (!quartz_wallet_is_backup_confirmed()) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            continue;
+        }
         int n = read(STDIN_FILENO, &ch, 1);
         if (n != 1) {
             vTaskDelay(pdMS_TO_TICKS(100));
@@ -862,8 +872,20 @@ static void mining_task(void *pvParameters) {
                         }
                         serial_pos = 0;
                         serial_buf[0] = '\0';
-                    } else if (serial_pos < (int)sizeof(serial_buf) - 1) {
+                    } else if (ch == 0x08 || ch == 0x7f) {
+                        /* v089.14: echo + backspace — typing confirm blind
+                         * made the serial path unusable for discovery */
+                        if (serial_pos > 0) {
+                            serial_pos--;
+                            serial_buf[serial_pos] = '\0';
+                            fputs("\b \b", stdout);
+                            fflush(stdout);
+                        }
+                    } else if (serial_pos < (int)sizeof(serial_buf) - 1 &&
+                               ch >= 0x20 && ch < 0x7f) {
                         serial_buf[serial_pos++] = ch;
+                        putchar(ch);
+                        fflush(stdout);
                     }
                 }
 
