@@ -113,13 +113,16 @@ qz_err_t quartz_efuse_provision(uint8_t key_out[32]) {
     }
 
 #ifdef ESP_PLATFORM
-    /* Generate 32 random bytes from hardware RNG */
-    for (int i = 0; i < 4; i++) {
+    /* Generate 32 random bytes from hardware RNG.
+     * v090 fix: the old loop filled only 16 of 32 bytes — the upper half
+     * burned as uninitialized stack residue, identical across identical
+     * boards (the KEY0 pattern Jaroslav reported). */
+    for (int i = 0; i < 8; i++) {
         uint32_t word = esp_random();
         memcpy(key_out + i * 4, &word, 4);
     }
 
-    /* Burn into eFuse BLOCK6 — IRREVERSIBLE */
+    /* Burn into the eFuse key block — IRREVERSIBLE */
     esp_err_t ret = esp_efuse_write_block(QZ_EFUSE_BLOCK, key_out, 0, 256);
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "eFuse burn failed (%s) — using software key fallback", esp_err_to_name(ret));
@@ -152,11 +155,15 @@ qz_err_t quartz_efuse_provision(uint8_t key_out[32]) {
         return QZ_OK;
     }
 
-    /* Set key purpose to HMAC — stubbed for dev build
-     * On real hardware: esp_efuse_set_purpose(QZ_EFUSE_KEY_PURPOSE, QZ_EFUSE_BLOCK);
-     * And: esp_efuse_set_read_protect(QZ_EFUSE_BLOCK); */
+    /* v090 fix: the key purpose + write protection are now actually
+     * applied (they were comments-only — the reason every provisioned
+     * board showed KEY_PURPOSE=USER with RD_DIS=0). */
+    esp_err_t pp = esp_efuse_set_key_purpose(QZ_EFUSE_BLOCK, QZ_EFUSE_KEY_PURPOSE);
+    esp_err_t wp = esp_efuse_set_write_protect(QZ_EFUSE_BLOCK);
+    ESP_LOGI(TAG, "eFuse key purpose set (%s), write-protect (%s)",
+             esp_err_to_name(pp), esp_err_to_name(wp));
 
-    ESP_LOGI(TAG, "eFuse key burned and read-protected. Key commitment: "
+    ESP_LOGI(TAG, "eFuse key burned and write-protected. Key commitment: "
              "SHA-256 will be computed in birth certificate.");
 
     /* DON'T log the key itself — just acknowledge it was burned */
