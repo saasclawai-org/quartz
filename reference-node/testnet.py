@@ -13,6 +13,7 @@ This is the SEED node for the Quartz testnet. It:
 import hashlib
 import json
 import os
+import signal
 import struct
 import time
 import threading
@@ -223,6 +224,18 @@ class QuartzChain:
         self.blocks = []
         self.mempool = []
         self._save_lock = threading.Lock()  # mining thread + HTTP threads race otherwise
+        # 2026-12-08 async persistence: chain.json passed 290MB and the
+        # synchronous save inside block acceptance made every submit take
+        # 6-10s — beyond ESP32 firmware HTTP timeouts (GitHub issue #1).
+        # save() now only marks dirty; a single daemon writer serializes
+        # and atomically writes in the background. Clear-before-write
+        # ordering means mutations during a write are caught by the next
+        # cycle, so nothing is lost. SIGTERM flushes (see main()), so
+        # normal restarts lose nothing; only a hard kill can drop the
+        # last few seconds of chain — acceptable on testnet.
+        self._save_dirty = threading.Event()
+        self._save_writer_started = False
+        self._ensure_save_writer()
         self.known_miners = set()
         self.first_mined = {}
         self.balances = {}  # address -> balance (in sats)
@@ -705,8 +718,39 @@ class QuartzChain:
             "transactions": txs[-20:],  # last 20
         }
 
+    def _ensure_save_writer(self):
+        """Start the background persistence writer exactly once."""
+        if self._save_writer_started:
+            return
+        self._save_writer_started = True
+        threading.Thread(target=self._save_writer, daemon=True,
+                         name='chain-saver').start()
+
+    def _save_writer(self):
+        # One writer at a time; clear-before-write so any mutation that
+        # happens during a write is picked up by the following cycle.
+        while True:
+            self._save_dirty.wait()
+            self._save_dirty.clear()
+            try:
+                self._save_sync()
+            except Exception as e:
+                print(f"⚠️ chain save failed (retries on next save): {e}",
+                      flush=True)
+
     def save(self):
-        """Persist chain to disk."""
+        """Mark chain dirty — background writer persists it (async, fast)."""
+        self._ensure_save_writer()
+        self._save_dirty.set()
+
+    def flush_save(self):
+        """Synchronous final save (SIGTERM/restart path). No-op when clean."""
+        if self._save_dirty.is_set():
+            self._save_dirty.clear()
+            self._save_sync()
+
+    def _save_sync(self):
+        """Serialize + atomically write chain.json (the slow part)."""
         data = {
             "blocks": [
                 {
@@ -2441,10 +2485,24 @@ def main():
     # the hot-swap sync already assumes concurrent handler threads.
     server = ThreadingHTTPServer(('0.0.0.0', QUARTZ_PORT), QuartzAPIHandler)
     server.daemon_threads = True
+
+    # Flush pending chain state on TERM/INT so restarts never lose the
+    # last block(s) written asynchronously (one 290MB save fits easily
+    # inside systemd's default 90s stop timeout).
+    def _flush_and_exit(signum, frame):
+        try:
+            chain.flush_save()
+        except Exception:
+            pass
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, _flush_and_exit)
+    signal.signal(signal.SIGINT, _flush_and_exit)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n👋 Shutting down...")
+        chain.flush_save()
 
 
 
