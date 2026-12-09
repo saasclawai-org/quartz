@@ -550,6 +550,18 @@ class QuartzChain:
     def get_chain_info(self):
         """Get chain summary for API."""
         total_supply = sum(self.balances.values())
+        # Node-side hashrate estimate: 2^difficulty / observed mean gap.
+        # Self-reported hashrates are nominal and ~6x understated — the
+        # estimate from actual block intervals is the honest number.
+        try:
+            _bl = self.blocks[-61:]
+            _gaps = [b.header.timestamp - a.header.timestamp
+                     for a, b in zip(_bl, _bl[1:])]
+            _gaps = [g for g in _gaps if g > 0] or [TESTNET_BLOCK_TIME]
+            _mean_gap = sum(_gaps) / len(_gaps)
+            network_hashrate_est = int((2 ** self.current_difficulty) / max(_mean_gap, 1))
+        except Exception:
+            network_hashrate_est = 0
         return {
             "height": len(self.blocks) - 1,
             "best_hash": self.blocks[-1].header.hash.hex() if self.blocks else None,
@@ -567,6 +579,7 @@ class QuartzChain:
             "dev_fund_balance": self.balances.get(self.dev_wallet['address'], 0) if self.dev_wallet else 0,
             "dev_fund_balance_qz": self.balances.get(self.dev_wallet['address'], 0) / 1e8 if self.dev_wallet else 0,
             "total_hashrate": sum(m.get('hashrate', 0) for m in self._active_miners().values()),
+            "network_hashrate_est": network_hashrate_est,
             "hardware_miners": len(self._active_miners()),
             "founder_timelock": timelock_status(),
         }

@@ -822,7 +822,7 @@ class ConsensusEngine:
 
     def __init__(self, blocks: List[Block], balances: Dict[str, int],
                  current_difficulty: int, block_time: int = 30,
-                 retarget_period: int = 144, storage=None,
+                 retarget_period: int = 1, storage=None,
                  founder_addresses: Optional[List[str]] = None,
                  founder_activation_height: int = 0):
         self.blocks = blocks

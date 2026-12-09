@@ -21,7 +21,7 @@ TOTAL_SUPPLY = 42_000_000 * 10**8
 EARLY_BONUS_MINERS = 1000  # first 1000 unique PUF-registered ESP32s
 EARLY_BONUS_DAYS = 30
 DIFFICULTY_BITS = 20
-RETARGET_PERIOD = 144
+RETARGET_PERIOD = 1
 
 # --- Tokenomics shares ---
 # EMISSION DECISION 2026-08-15 (testnet era, carried into mainnet genesis):
@@ -312,61 +312,51 @@ def adjust_difficulty(current_target: int, actual_time: int, expected_time: int)
 
 def retarget_difficulty_bits(current_bits: int, blocks: list,
                               target_block_time: int) -> int:
-    """Calculate new difficulty bits after a retarget period.
+    """Calculate new difficulty bits — boundary retargeting.
 
-    Called every RETARGET_PERIOD blocks. Compares actual time elapsed
-    against expected time and adjusts difficulty bits accordingly.
+    Difficulty steps in whole bits (2x each), so this policy only corrects
+    when the observed mean gap leaves the band the current bits represent —
+    [0.5x, 2x] of target. Inside that band, holding is optimal: stepping
+    overshoots the other way, and a deadband narrower than the step size
+    ping-pongs (0.75/1.25 thresholds with 2x steps caused the
+    burst/drought sawtooth this replaces).
 
-    Args:
-        current_bits: Current difficulty in bits (e.g. 20 = top 20 bits must be zero)
-        blocks: List of Block objects (need at least RETARGET_PERIOD + 1)
-        target_block_time: Target seconds between blocks (BLOCK_TIME)
+    - Estimator: mean gap of the last 60 blocks. Mean — not median — is
+      the metric difficulty targets (median hides the burst tail).
+    - Fires every block (RETARGET_PERIOD=1): responds to hashrate jumps
+      within ~10-20 blocks instead of ~37+ minutes.
+    - Emergency: mean gap <1/4x or >4x of target → ±2 bits at once
+      (fleet jumps like 3→7 boards in a day).
 
-    Returns:
-        New difficulty bits (int). Clamped to ±1 bit change per retarget
-        for stability on small chains.
+    Bounds: integer-bits quantization keeps block time within ~[T/2, 2T]
+    between bit steps; the de-quantized fractional target (phase 2, v090
+    fleets) removes that band.
     """
-    if len(blocks) < RETARGET_PERIOD + 1:
+    if len(blocks) < 2:
         return current_bits
 
-    # Compare last RETARGET_PERIOD blocks' time span
-    first = blocks[-(RETARGET_PERIOD + 1)]
+    window = min(60, len(blocks) - 1)
+    first = blocks[-(window + 1)]
     last = blocks[-1]
 
     actual_time = last.header.timestamp - first.header.timestamp
-    expected_time = RETARGET_PERIOD * target_block_time
+    expected_time = window * target_block_time
 
     if actual_time <= 0:
         actual_time = 1
 
-    # If blocks were too fast (actual < expected), increase difficulty
-    # If blocks were too slow (actual > expected), decrease difficulty
     ratio = actual_time / expected_time
 
-    # Convert bits to target threshold for adjustment
-    # difficulty_bits = N means hash must be < 2^(256-N)
-    # Higher bits = harder = smaller target
-    # We adjust the target, then convert back to bits
-
-    if ratio < 1.0:
-        # Blocks too fast — increase difficulty (increase bits)
-        # Max 25% reduction in target = roughly +1 bit
-        adjustment = ratio  # < 1.0
-        new_bits = current_bits
-        # Each +1 bit roughly halves the target (doubles difficulty)
-        # For 25% clamp, we might go up by 0 or 1 bit
-        if ratio < 0.75:
-            new_bits = current_bits + 1
-        # Very fast (< 50% of target): up to +2 bits
-        if ratio < 0.50:
-            new_bits = current_bits + 2
+    if ratio < 0.25:
+        new_bits = current_bits + 2      # emergency: >4x fast
+    elif ratio < 0.50:
+        new_bits = current_bits + 1      # blocks too fast
+    elif ratio > 4.0:
+        new_bits = current_bits - 2      # emergency: >4x slow
+    elif ratio > 2.0:
+        new_bits = current_bits - 1      # blocks too slow
     else:
-        # Blocks too slow — decrease difficulty (decrease bits)
-        new_bits = current_bits
-        if ratio > 1.25:
-            new_bits = current_bits - 1
-        if ratio > 1.50:
-            new_bits = current_bits - 2
+        new_bits = current_bits          # within band — hold
 
     # Clamp to sane range
     new_bits = max(1, min(new_bits, 32))
