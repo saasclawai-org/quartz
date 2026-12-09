@@ -321,8 +321,10 @@ def retarget_difficulty_bits(current_bits: int, blocks: list,
     ping-pongs (0.75/1.25 thresholds with 2x steps caused the
     burst/drought sawtooth this replaces).
 
-    - Estimator: mean gap of the last 60 blocks. Mean — not median — is
-      the metric difficulty targets (median hides the burst tail).
+    - Estimator: mean gap of the last 60 blocks, each gap capped at 4x
+      target so a single stall gap can't dominate the window. Mean — not
+      median — is the metric difficulty targets (median hides the burst
+      tail).
     - Fires every block (RETARGET_PERIOD=1): responds to hashrate jumps
       within ~10-20 blocks instead of ~37+ minutes.
     - Emergency: mean gap <1/4x or >4x of target → ±2 bits at once
@@ -336,14 +338,16 @@ def retarget_difficulty_bits(current_bits: int, blocks: list,
         return current_bits
 
     window = min(60, len(blocks) - 1)
-    first = blocks[-(window + 1)]
-    last = blocks[-1]
 
-    actual_time = last.header.timestamp - first.header.timestamp
+    # Cap each gap at 4x target before averaging — a single stall gap
+    # (node outage, freeze) would otherwise dominate the mean for the next
+    # 60 blocks and crash difficulty to the floor once mining resumes
+    # (2026-12-09 freeze recovery).
+    gaps = [b.header.timestamp - a.header.timestamp
+            for a, b in zip(blocks[-(window + 1):], blocks[-window:])]
+    gap_cap = 4 * target_block_time
+    actual_time = max(sum(min(g, gap_cap) for g in gaps), 1)
     expected_time = window * target_block_time
-
-    if actual_time <= 0:
-        actual_time = 1
 
     ratio = actual_time / expected_time
 

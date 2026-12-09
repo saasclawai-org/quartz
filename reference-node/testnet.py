@@ -901,7 +901,12 @@ class QuartzChain:
 
         self.balances = data.get('balances', {})
         self.known_miners = set(bytes.fromhex(m) for m in data.get('known_miners', []))
-        self.current_difficulty = data.get('current_difficulty', TESTNET_DIFFICULTY)
+        # Deadlock guard (2026-12-09 freeze): /mining/work serves
+        # target_bits == consensus difficulty, so when difficulty outruns the
+        # fleet's hashpower, no board can ever submit again — and the per-block
+        # retarget can't descend without blocks. Clamp to a fleet-reachable
+        # level at load; the retarget manages it from there.
+        self.current_difficulty = min(data.get('current_difficulty', TESTNET_DIFFICULTY), 14)
         self.synthetic_utxos = data.get('synthetic_utxos', [])
         # Restore pending (unconfirmed) messages — incl. name registry entries.
         # pending_msgs.json is authoritative (written on every message POST);
