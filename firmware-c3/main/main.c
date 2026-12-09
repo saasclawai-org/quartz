@@ -1174,11 +1174,17 @@ static void mining_task(void *pvParameters) {
                     ESP_LOGI(TAG, "BLOCK FOUND! Nonce %llu", nonce);
                     s_blocks_found++;
 
-                    /* Generate PUF attestation for this block */
-                    uint8_t puf_resp[32];
-                    quartz_puf_mining_response(header, nonce, puf_resp);
-                    ESP_LOGI(TAG, "PUF attestation: %02x%02x%02x%02x...",
-                             puf_resp[0], puf_resp[1], puf_resp[2], puf_resp[3]);
+                    /* Generate PUF attestation for this block — v089.15:
+                     * only when a real PUF key exists (dev-mode warm boots
+                     * have none; no fake fingerprints) */
+                    if (quartz_puf_get_state() == QZ_PUF_ENROLLED) {
+                        uint8_t puf_resp[32];
+                        quartz_puf_mining_response(header, nonce, puf_resp);
+                        ESP_LOGI(TAG, "PUF attestation: %02x%02x%02x%02x...",
+                                 puf_resp[0], puf_resp[1], puf_resp[2], puf_resp[3]);
+                    } else {
+                        ESP_LOGI(TAG, "PUF attestation skipped (dev mode — no hardware key)");
+                    }
 
                     /* Share block find with mesh peers */
                     quartz_mesh_share_found(header, nonce);

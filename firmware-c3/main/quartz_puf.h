@@ -37,6 +37,7 @@ typedef struct {
 typedef enum {
     QZ_PUF_UNENROLLED = 0,
     QZ_PUF_ENROLLED,
+    QZ_PUF_DEV,               /* v089.15: dev warm boot — no key this session, attestation off */
     QZ_PUF_ERROR,
 } qz_puf_state_t;
 

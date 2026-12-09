@@ -654,17 +654,20 @@ static bool ble_stack_bringup(void) {
         ESP_LOGE(TAG, "BT controller init failed: %s", esp_err_to_name(e));
         return false;
     }
+    vTaskDelay(pdMS_TO_TICKS(10));   /* v089.15: yield between blocking bring-up steps — the miner task owns this core on C3 */
     if ((e = esp_bt_controller_enable(ESP_BT_MODE_BLE)) != ESP_OK) {
         ESP_LOGE(TAG, "BT controller enable failed: %s", esp_err_to_name(e));
         esp_bt_controller_deinit();
         return false;
     }
+    vTaskDelay(pdMS_TO_TICKS(10));
     if ((e = esp_bluedroid_init()) != ESP_OK) {
         ESP_LOGE(TAG, "Bluedroid init failed: %s", esp_err_to_name(e));
         esp_bt_controller_disable();
         esp_bt_controller_deinit();
         return false;
     }
+    vTaskDelay(pdMS_TO_TICKS(10));
     if ((e = esp_bluedroid_enable()) != ESP_OK) {
         ESP_LOGE(TAG, "Bluedroid enable failed: %s", esp_err_to_name(e));
         esp_bluedroid_deinit();

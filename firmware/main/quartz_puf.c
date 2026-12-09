@@ -425,12 +425,19 @@ int quartz_puf_init(void) {
         s_puf_state = QZ_PUF_ERROR;
         return -1;
 #else
-        /* Dev mode: re-enroll from cold-boot sample in NVS */
-        ESP_LOGW(TAG, "Warm boot (DEV MODE) — re-enrolling PUF from stored data");
+        /* v089.13: a warm boot cannot re-derive the PUF key from physics
+         * (RTC SRAM is stale), and storing the key would defeat the PUF.
+         * Report honestly instead of fingerprinting a zeroed key buffer
+         * (every warm-booted board reported SHA-256(zeros) as its "unique"
+         * identity). Mining and payments are unaffected; hardware
+         * attestation is off this session. */
+        ESP_LOGW(TAG, "Warm boot (DEV MODE) — RTC SRAM stale, PUF key not available");
         if (has_helper) {
-            /* Use stored enrollment — mining continues to work */
-            ESP_LOGI(TAG, "PUF re-enrolled from NVS (dev mode)");
-            goto puf_done;
+            ESP_LOGW(TAG, "Enrollment data present but unrestorable without a power cycle");
+            ESP_LOGW(TAG, "Hardware attestation DISABLED this session (dev mode)");
+            snprintf(s_fingerprint, sizeof(s_fingerprint), "dev-mode");
+            s_puf_state = QZ_PUF_DEV;
+            return 0;
         } else {
             ESP_LOGE(TAG, "Warm boot with no enrollment data. Power-cycle needed.");
             s_puf_state = QZ_PUF_ERROR;
