@@ -747,6 +747,36 @@ bool quartz_mining_node_reachable(void) {
 #define NODE_PATH_MESSAGES "/api/v1/messages"
 #define NODE_PATH_MSG_SEND "/api/v1/messages/send"
 
+/* v089.14: processed-message dedup — /api/v1/messages is a broadcast
+ * feed (pending + every message from the last 50 blocks, no per-device
+ * delivery tracking), so the same message re-arrives on every poll.
+ * Track processed txids and skip repeats. */
+#define MSG_SEEN_MAX 24
+static char s_msg_seen[MSG_SEEN_MAX][17];   /* 16-hex txids + NUL */
+static int  s_msg_seen_count = 0;
+static int  s_msg_seen_next = 0;
+
+static bool msg_txid_seen(const char *txid) {
+    for (int i = 0; i < s_msg_seen_count; i++) {
+        if (strcmp(s_msg_seen[i], txid) == 0) return true;
+    }
+    return false;
+}
+
+static void msg_txid_mark(const char *txid) {
+    if (txid[0] == '\0') return;
+    if (msg_txid_seen(txid)) return;
+    if (s_msg_seen_count < MSG_SEEN_MAX) {
+        strncpy(s_msg_seen[s_msg_seen_count], txid, 16);
+        s_msg_seen[s_msg_seen_count][16] = '\0';
+        s_msg_seen_count++;
+    } else {
+        strncpy(s_msg_seen[s_msg_seen_next], txid, 16);
+        s_msg_seen[s_msg_seen_next][16] = '\0';
+        s_msg_seen_next = (s_msg_seen_next + 1) % MSG_SEEN_MAX;
+    }
+}
+
 int quartz_messages_get_latest(qz_message_t *msg) {
     if (!quartz_wifi_is_connected()) return -1;
 
@@ -754,37 +784,53 @@ int quartz_messages_get_latest(qz_message_t *msg) {
     int n = http_request("GET", NODE_PATH_MESSAGES, NULL, response, sizeof(response));
     if (n <= 0) return -2;
 
-    /* Find first message in the JSON array */
-    memset(msg, 0, sizeof(*msg));
-
+    /* Find messages array */
     char *p = strstr(response, "\"messages\"");
     if (!p) return -3;
 
-    /* Find first { after messages array */
-    p = strchr(p, '{');
-    if (!p) return -4;
+    /* v089.14: iterate the feed and return the first message whose
+     * txid hasn't been processed — the endpoint re-serves the same
+     * messages on every poll (broadcast feed, no delivery tracking).
+     * Pending messages carry full-length txids, confirmed ones 16-hex
+     * truncations — normalize to 16 for the dedup key. */
+    char *scan = strchr(p, '{');
+    while (scan) {
+        char txid_raw[80] = {0};
+        char txid[17] = {0};
+        char text[161] = {0};
 
-    /* Parse fields from this message object */
-    json_find_string(p, "from", msg->from, sizeof(msg->from));
-    json_find_string(p, "data_text", msg->text, sizeof(msg->text));
+        json_find_string(scan, "txid", txid_raw, sizeof(txid_raw));
+        json_find_string(scan, "data_text", text, sizeof(text));
 
-    int bh = 0;
-    json_find_int(p, "block", &bh);
-    msg->block_height = bh;
+        strncpy(txid, txid_raw, 16);
 
-    /* Check for confirmed field */
-    char conf[16];
-    if (json_find_string(p, "confirmed", conf, sizeof(conf))) {
-        msg->confirmed = (strcmp(conf, "true") == 0);
-    } else {
-        msg->confirmed = (bh > 0);
+        if (text[0] != '\0' && txid[0] != '\0' && !msg_txid_seen(txid)) {
+            memset(msg, 0, sizeof(*msg));
+            msg_txid_mark(txid);
+
+            json_find_string(scan, "from", msg->from, sizeof(msg->from));
+            json_find_string(scan, "data_text", msg->text, sizeof(msg->text));
+
+            int bh = 0;
+            json_find_int(scan, "block", &bh);
+            msg->block_height = bh;
+
+            /* Check for confirmed field */
+            char conf[16];
+            if (json_find_string(scan, "confirmed", conf, sizeof(conf))) {
+                msg->confirmed = (strcmp(conf, "true") == 0);
+            } else {
+                msg->confirmed = (bh > 0);
+            }
+
+            ESP_LOGI(TAG, "Got message: from=%s text='%.40s'", msg->from, msg->text);
+            return 0;
+        }
+
+        scan = strchr(scan + 1, '{');
     }
 
-    /* If no text found, no messages */
-    if (msg->text[0] == '\0') return -5;
-
-    ESP_LOGI(TAG, "Got message: from=%s text='%.40s'", msg->from, msg->text);
-    return 0;
+    return -5;   /* no new messages — all seen */
 }
 
 int quartz_messages_send(const char *from, const char *to, const char *text) {
