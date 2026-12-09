@@ -180,7 +180,7 @@
                 const info = await fetchJSON('/info');
                 document.getElementById('stat-height').textContent = info.height.toLocaleString();
                 document.getElementById('stat-supply').textContent = info.total_supply_qz.toLocaleString(undefined, {maximumFractionDigits: 1}) + ' QZ';
-                document.getElementById('stat-miners').textContent = info.miner_count;
+                document.getElementById('stat-miners').textContent = info.hardware_miners;
                 document.getElementById('stat-miners-total').textContent = info.miners_total ? info.miners_total + ' lifetime' : '';
                 document.getElementById('stat-diff').textContent = info.difficulty;
                 document.getElementById('stat-circ').textContent = info.circulating_pct + '%';
