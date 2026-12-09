@@ -831,6 +831,11 @@ class ConsensusEngine:
         self.current_difficulty = current_difficulty
         self.block_time = block_time
         self.retarget_period = retarget_period
+        # Retarget warm-up (2026-12-09): after a restart the 60-block gap
+        # window may hold stale/storm gaps that don't reflect the current
+        # fleet — retargeting on them can overshoot difficulty into another
+        # stall. Hold the loaded difficulty until the window refreshes.
+        self._retarget_warmup = 60
         self.balances = balances  # legacy balance dict (for compatibility)
         self.storage = storage  # optional persistence (OTS slot tracking)
 
@@ -975,11 +980,15 @@ class ConsensusEngine:
             # Update balances (legacy compatibility)
             self._update_balances(block, height, spent_utxos=spent_log)
 
-            # Update difficulty
+            # Update difficulty (held during post-load warm-up — the gap
+            # window needs time to refresh with real fleet gaps)
             if height > 0 and height % self.retarget_period == 0:
-                self.current_difficulty = retarget_difficulty_bits(
-                    self.current_difficulty, self.blocks, self.block_time
-                )
+                if self._retarget_warmup > 0:
+                    self._retarget_warmup -= 1
+                else:
+                    self.current_difficulty = retarget_difficulty_bits(
+                        self.current_difficulty, self.blocks, self.block_time
+                    )
 
             # Add to chain + index
             self.blocks.append(block)
@@ -1178,11 +1187,15 @@ class ConsensusEngine:
         for tx in undone_txs:
             self.mempool.add(tx, self.utxo_set)
 
-        # 4. Difficulty now reflects the new chain
+        # 4. Difficulty now reflects the new chain (held during post-load
+        # warm-up — the gap window needs time to refresh with real gaps)
         if len(self.blocks) > 0 and (len(self.blocks) - 1) % self.retarget_period == 0:
-            self.current_difficulty = retarget_difficulty_bits(
-                self.current_difficulty, self.blocks, self.block_time
-            )
+            if self._retarget_warmup > 0:
+                self._retarget_warmup -= 1
+            else:
+                self.current_difficulty = retarget_difficulty_bits(
+                    self.current_difficulty, self.blocks, self.block_time
+                )
 
         logger.info(f"✅ Reorg complete — new tip at height {len(self.blocks) - 1}")
         self._process_orphans_for(self.tip.header.hash)
