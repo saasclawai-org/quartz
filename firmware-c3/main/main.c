@@ -609,9 +609,30 @@ static void mining_task(void *pvParameters) {
      * BLE advertising, the 10s banner, serial/BOOT confirm) silently
      * self-deleted: the board looked booted but nothing ever advertised. */
     if (!quartz_wallet_is_backup_confirmed() && !quartz_ble_is_active()) {
-        quartz_wifi_set_coex_power();   /* v089.5: same coex sequence as the proven 'ble on' path */
         quartz_ble_init();
         ESP_LOGI(TAG, "BLE up early (provisioning) — radio active for RNG + pairing");
+    }
+
+    /* v089.13 (GH #2): on a flash-erased C3 the gate's verdict rests
+     * entirely on BLE (WiFi is deferred while provisioning), and a lost
+     * BLE bring-up race used to brick the board right here — mining_task
+     * self-deleted before provisioning. Give the stack a bounded window
+     * with real retries, then fall back to the WiFi portal: the same
+     * order the working S3 v073 tree uses (portal before RNG). A radio
+     * is now structurally guaranteed before the entropy gate runs. */
+    if (!quartz_ble_is_active()) {
+        int ble_wait_ms = 0;
+        while (!quartz_ble_is_active() && ble_wait_ms < 12000) {
+            quartz_ble_init();   /* idempotent — retries the whole stack */
+            if (quartz_ble_is_active()) break;
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            ble_wait_ms += 2000;
+        }
+    }
+    if (!quartz_ble_is_active()) {
+        ESP_LOGE(TAG, "BLE down after retries — bringing up WiFi portal instead (radio for RNG)");
+        quartz_wifi_init();             /* portal AP: wifi_on=true for the entropy gate */
+        quartz_wifi_set_coex_power();   /* v089.5: applies once WiFi is initialized */
     }
 
     /* Initialize entropy subsystem */

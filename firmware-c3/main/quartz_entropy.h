@@ -57,6 +57,7 @@
 #define QZ_ENTROPY_SAMPLE_SIZE    1024   /* Bytes sampled for health check */
 #define QZ_ENTROPY_MIN_BITS       7.0    /* Min bits/byte (NIST) */
 #define QZ_ENTROPY_RADIO_WARMUP_MS 100   /* Radio must be active this long */
+#define QZ_ENTROPY_RADIO_TIMEOUT_MS 30000 /* v089.13: max wait for a radio to appear */
 #define QZ_ENTROPY_POOL_SIZE      32     /* Output pool size */
 
 /* Health check result */

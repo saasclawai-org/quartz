@@ -642,6 +642,12 @@ static esp_timer_handle_t s_pair_timer = NULL;
  * "return" on failure used to leave the board BLE-dead forever — the
  * unconfirmed banner's kick was a no-op and the app never saw the miner. */
 static bool ble_stack_bringup(void) {
+    /* v089.13 (GH #2): C3 carries unused Classic-BT controller RAM — release
+     * it first or esp_bt_controller_init() can fail ESP_ERR_NO_MEM on
+     * tight-heap fresh-flash boards (display + log buffers + netifs).
+     * Return ignored: a no-op/invalid-arg on targets without classic BT. */
+    esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
+    ESP_LOGI(TAG, "BLE bring-up: free heap %u bytes", (unsigned)esp_get_free_heap_size());
     esp_bt_controller_config_t bt_cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
     esp_err_t e;
     if ((e = esp_bt_controller_init(&bt_cfg)) != ESP_OK) {

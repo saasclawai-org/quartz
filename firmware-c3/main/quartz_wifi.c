@@ -68,6 +68,7 @@ qz_mining_state_t g_mining_state = QZ_MINING_IDLE;
 static char s_ip_str[16] = {0};
 static bool s_got_ip = false;
 static bool s_wifi_started = false;
+static bool s_wifi_inited = false;         /* v089.13: quartz_wifi_init() is idempotent */
 
 /* Runtime node endpoint — set from NVS (captive portal) at init,
  * falls back to the compile-time NODE_HOST/NODE_PORT defaults. */
@@ -571,6 +572,15 @@ void quartz_wifi_set_full_power(void) {
 }
 
 void quartz_wifi_init(void) {
+    /* v089.13 (GH #2): idempotent — the mining-task portal fallback and the
+     * deferred task can both reach this; double esp_netif/event-loop init
+     * would error out mid-boot. */
+    if (s_wifi_inited) {
+        ESP_LOGI(TAG, "WiFi already initialized — skipping re-init");
+        return;
+    }
+    s_wifi_inited = true;
+
     /* Initialize TCP/IP stack and event loop (must happen before any WiFi calls) */
     esp_netif_init();
     esp_event_loop_create_default();

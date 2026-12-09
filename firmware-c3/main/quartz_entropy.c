@@ -50,26 +50,46 @@ bool quartz_entropy_is_ready(void) {
 #endif
 }
 
-qz_err_t quartz_entropy_wait_for_ready(void) {
 #ifdef ESP_PLATFORM
-    /* Check if WiFi or BLE is active */
+static bool radio_active(void) {
     wifi_mode_t wifi_mode;
     bool wifi_on = (esp_wifi_get_mode(&wifi_mode) == ESP_OK &&
                     wifi_mode != WIFI_MODE_NULL);
-
-    /* v089: real BT detection (was a stub). v088 deferred WiFi during
-     * provisioning, so mining_task booted with NO radio on, this gate
-     * failed, and the task (seed display + BLE + confirm loop) silently
-     * self-deleted at boot — board came up dead to every scanner. */
 #if CONFIG_BT_ENABLED
     bool bt_on = (esp_bt_controller_get_status() ==
                   ESP_BT_CONTROLLER_STATUS_ENABLED);
 #else
     bool bt_on = false;
 #endif
+    return wifi_on || bt_on;
+}
+#endif
 
-    if (!wifi_on && !bt_on) {
-        ESP_LOGE(TAG, "⚠️ No radio active! Cannot guarantee hardware RNG entropy.");
+qz_err_t quartz_entropy_wait_for_ready(void) {
+#ifdef ESP_PLATFORM
+    /* v089: real BT detection (was a stub). v088 deferred WiFi during
+     * provisioning, so mining_task booted with NO radio on, this gate
+     * failed, and the task (seed display + BLE + confirm loop) silently
+     * self-deleted at boot — board came up dead to every scanner. */
+
+    /* v089.13 (GH #2): the gate used to fail INSTANTLY when no radio was
+     * up. On a flash-erased C3, WiFi is deferred and BLE bring-up can lose
+     * the race (or the heap) — one unlucky poll and mining_task deleted
+     * itself before provisioning: "bricked at first boot". The anti-Coldcard
+     * rule is unchanged — keys require a live radio and full health checks —
+     * but now we WAIT for the radio instead of failing the moment we look. */
+    if (!radio_active()) {
+        ESP_LOGW(TAG, "No radio up yet — waiting up to %dms for BLE/WiFi...",
+                 QZ_ENTROPY_RADIO_TIMEOUT_MS);
+        int waited_ms = 0;
+        while (!radio_active() && waited_ms < QZ_ENTROPY_RADIO_TIMEOUT_MS) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            waited_ms += 200;
+        }
+    }
+    if (!radio_active()) {
+        ESP_LOGE(TAG, "⚠️ No radio after %dms! Cannot guarantee hardware RNG entropy.",
+                 QZ_ENTROPY_RADIO_TIMEOUT_MS);
         ESP_LOGE(TAG, "⚠️ This is exactly the Coldcard bug — refusing to generate keys.");
         return QZ_ERR_FAIL;
     }
