@@ -69,7 +69,7 @@ from quartz.blockchain import (
     HEADER_SIZE, BLOCK_TIME, RETARGET_PERIOD,
     retarget_difficulty_bits as _retarget_bits,
 )
-from quartz.crystal_hash import crystal_hash_verify, check_difficulty
+from quartz.crystal_hash import crystal_hash_verify, check_difficulty, bits_to_target
 from quartz.crypto import (create_new_wallet, public_key_to_address,
                            sign_message, verify_signature, validate_address)
 
@@ -342,7 +342,7 @@ class QuartzChain:
         genesis.build_header()
 
         # Mine with low difficulty for fast testnet genesis
-        target = 1 << (256 - TESTNET_DIFFICULTY)
+        target = int.from_bytes(bits_to_target(TESTNET_DIFFICULTY), 'big')
         while True:
             header_hash = genesis.header.hash
             header_int = int.from_bytes(header_hash, 'big')
@@ -440,7 +440,10 @@ class QuartzChain:
         block.build_header()
 
         # Mine (simulated — real ESP32 would do CrystalHash)
-        target = 1 << (256 - self.consensus.current_difficulty)
+        # bits_to_target = shared encoding (leading-zero-bits: 2^(256-b)),
+        # same function consensus validates against.
+        target = int.from_bytes(
+            bits_to_target(self.consensus.current_difficulty), 'big')
         attempts = 0
         while True:
             header_hash = block.header.hash

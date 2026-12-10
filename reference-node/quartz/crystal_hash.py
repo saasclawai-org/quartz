@@ -112,59 +112,52 @@ def crystal_hash_v2(
 
 
 def check_difficulty(block_hash: bytes, difficulty_bits: int) -> bool:
-    """Check if a hash meets the difficulty target."""
+    """Check if a hash meets the difficulty target.
+
+    Consensus semantics (leading-zero-bits): difficulty b requires
+    hash < 2^(256-b), i.e. at least b leading zero bits — the same
+    formula the miner loop and chain_work() use.
+
+    History: until 2026-12-10 this decoded `difficulty_bits` as Bitcoin
+    compact-nBits, so consensus bit-count values (12, 18) decoded to
+    target 0 and would reject every block. Aligned with consensus per
+    the Dec 2026 external audit (finding #2 — the difficulty-encoding
+    trap; node.py's external-peer path was wired to this and would have
+    rejected everything the day it shipped).
+    """
     target = bits_to_target(difficulty_bits)
     return int.from_bytes(block_hash, 'big') < int.from_bytes(target, 'big')
 
 
 def bits_to_target(bits: int) -> bytes:
-    """Convert compact difficulty bits to 256-bit target.
+    """Convert difficulty bits to the 256-bit target.
 
-    Same encoding as Bitcoin's compact difficulty representation.
+    Consensus semantics (leading-zero-bits): difficulty b means
+    target = 2^(256-b) — a valid hash has at least b leading zero bits.
+    This is the single shared encoding for the miner, validate_block,
+    chain_work, and the P2P node.
+
+    History: this used to decode Bitcoin compact-nBits (0x1d00ffff...).
+    The two-encodings-under-one-roof mismatch was the
+    "difficulty-encoding trap" flagged in the Dec 2026 external audit.
+    Aligned 2026-12-10, not worked around.
     """
-    exponent = bits >> 24
-    mantissa = bits & 0x007FFFFF
-
-    target = bytearray(32)
-
-    if exponent <= 3:
-        mantissa >>= (8 * (3 - exponent))
-        target[28] = (mantissa >> 24) & 0xFF
-        target[29] = (mantissa >> 16) & 0xFF
-        target[30] = (mantissa >> 8) & 0xFF
-        target[31] = mantissa & 0xFF
-    else:
-        pos = 32 - exponent
-        if 0 <= pos < 30:
-            target[pos] = (mantissa >> 16) & 0xFF
-            if pos + 1 < 32:
-                target[pos + 1] = (mantissa >> 8) & 0xFF
-            if pos + 2 < 32:
-                target[pos + 2] = mantissa & 0xFF
-
-    return bytes(target)
+    if bits <= 0:
+        return b'\xff' * 32  # no difficulty: every hash passes
+    bits = min(bits, 256)
+    return (1 << (256 - bits)).to_bytes(32, 'big')
 
 
 def target_to_bits(target: int) -> int:
-    """Convert a 256-bit target to compact difficulty bits."""
-    if target == 0:
-        return 0
+    """Convert a 256-bit target back to difficulty bits.
 
-    # Find the number of significant bytes
-    nbytes = (target.bit_length() + 7) // 8
-
-    if nbytes <= 3:
-        compact = (target & 0x7FFFFF) << (8 * (3 - nbytes))
-    else:
-        compact = (target >> (8 * (nbytes - 3))) & 0x7FFFFF
-
-    # Set sign bit if needed (negative mantissa)
-    if compact & 0x00800000:
-        compact >>= 8
-        nbytes += 1
-
-    compact |= nbytes << 24
-    return compact
+    Inverse of bits_to_target: exact for power-of-two targets
+    (2^(256-b) → b). For other targets, returns the smallest b with
+    2^(256-b) <= target. Degenerate target 0 → 256 (nothing passes).
+    """
+    if target <= 0:
+        return 256
+    return max(0, 257 - target.bit_length())
 
 
 def estimate_esp32_hashrate() -> dict:

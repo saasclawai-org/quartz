@@ -23,7 +23,7 @@ from .blockchain import (
     retarget_difficulty_bits, verify_checkpoint,
     split_block_reward,
 )
-from .crystal_hash import crystal_hash_verify
+from .crystal_hash import crystal_hash_verify, check_difficulty, bits_to_target
 from .crypto import validate_address, public_key_to_address
 from .quantum_crypto import (
     MERKLE_AUTH_SIZE,
@@ -614,12 +614,12 @@ def validate_block(block: Block, height: int, prev_block: Optional[Block],
         return (False, f"block too large: {block_size} > {MAX_BLOCK_SIZE}", 0)
 
     # 2. PoW — hash must meet difficulty target
-    # Uses leading-zero-bits semantics (target = 2^(256-bits)), matching
-    # the miner's loop. NOTE: crystal_hash.check_difficulty interprets the
-    # value as Bitcoin compact bits — different encoding, not used here.
+    # Leading-zero-bits semantics (target = 2^(256-bits)). check_difficulty
+    # is the single shared implementation — aligned with this formula on
+    # 2026-12-10 (it used to decode Bitcoin compact bits; that mismatch was
+    # the Dec 2026 external audit's difficulty-encoding trap).
     header_hash = block.header.hash
-    target = 1 << (256 - block.header.difficulty_target)
-    if int.from_bytes(header_hash, 'big') >= target:
+    if not check_difficulty(header_hash, block.header.difficulty_target):
         return (False, "PoW does not meet difficulty target", 0)
 
     # 3. Chain linkage
@@ -801,10 +801,10 @@ def chain_work(difficulty_bits: int) -> int:
 
     work = 2^256 / (target + 1)
     """
-    # For simplicity, use difficulty_bits as a proxy for work.
-    # Higher bits = more work. This is monotonic and sufficient for fork choice.
-    # A precise implementation would use the actual target value.
-    target = 1 << (256 - difficulty_bits)
+    # Higher bits = more work (monotonic — sufficient for fork choice).
+    # bits_to_target is the shared encoding: identical to 1 << (256-bits)
+    # for 1 <= bits <= 256, and it cannot raise on out-of-range values.
+    target = int.from_bytes(bits_to_target(difficulty_bits), 'big')
     return (1 << 256) // (target + 1)
 
 

@@ -12,7 +12,7 @@ from quartz.blockchain import (
 )
 from quartz.crystal_hash import (
     crystal_hash_verify, check_difficulty, bits_to_target,
-    SCRATCHPAD_SIZE,
+    target_to_bits, verify_block_pow, SCRATCHPAD_SIZE,
 )
 from quartz.wallet import Wallet, _base58_encode, _base58_decode
 
@@ -98,20 +98,50 @@ class TestBlockReward:
 
 class TestDifficulty:
     def test_bits_to_target_zero(self):
-        target = bits_to_target(0)
-        assert target == b'\x00' * 32
+        # Difficulty 0 = no work required: max target, every hash passes
+        assert bits_to_target(0) == b'\xff' * 32
+
+    def test_bits_to_target_leading_zero_bits(self):
+        # Consensus semantics: difficulty b means target = 2^(256-b)
+        # (at least b leading zero bits). Aligned 2026-12-10 — this used
+        # to decode Bitcoin compact-nBits (0x1d00ffff), the
+        # difficulty-encoding trap from the Dec 2026 audit (finding #2).
+        for b in (1, 4, 12, 16, 18, 20, 25, 32, 64, 128, 255, 256):
+            assert int.from_bytes(bits_to_target(b), 'big') == 1 << (256 - b)
+        # Compact-style input no longer decodes as compact: clamps to 256
+        assert int.from_bytes(bits_to_target(0x1d00ffff), 'big') == 1
+
+    def test_target_to_bits_roundtrip(self):
+        for b in (1, 4, 12, 16, 18, 20, 25, 32, 64, 128, 255, 256):
+            t = int.from_bytes(bits_to_target(b), 'big')
+            assert target_to_bits(t) == b
 
     def test_low_difficulty_hash_passes(self):
-        # Zero hash should pass Bitcoin-style difficulty (0x1d00ffff = easy)
-        zero_hash = b'\x00' * 32
-        assert check_difficulty(zero_hash, 0x1d00ffff)
+        # Exactly 16 leading zero bits passes difficulty 16, fails 17
+        hash16 = bytes(2) + b'\xff' * 30
+        assert check_difficulty(hash16, 16)
+        assert not check_difficulty(hash16, 17)
+        # Zero hash passes any difficulty
+        assert check_difficulty(b'\x00' * 32, 32)
+
+    def test_target_boundary(self):
+        # hash == target fails, target - 1 passes (difficulty 8)
+        t = int.from_bytes(bits_to_target(8), 'big')
+        assert not check_difficulty(t.to_bytes(32, 'big'), 8)
+        assert check_difficulty((t - 1).to_bytes(32, 'big'), 8)
 
     def test_high_difficulty_blocks(self):
-        hard_bits = 0x1D00FFFF  # Bitcoin-style
-        low_hash = b'\x00' * 31 + b'\x01'
-        high_hash = b'\xFF' * 32
+        hard_bits = 32
+        low_hash = bytes(4) + b'\x01' + b'\x00' * 27   # 32 leading zero bits
+        high_hash = bytes(3) + b'\x80' + b'\x00' * 28  # only 24 leading zero bits
         assert check_difficulty(low_hash, hard_bits)
         assert not check_difficulty(high_hash, hard_bits)
+
+    def test_verify_block_pow(self):
+        # Stub delegates to check_difficulty (leading-zero-bits semantics)
+        hash16 = bytes(2) + b'\xff' * 30
+        assert verify_block_pow(b'\x42' * 80, 42, hash16, 16)
+        assert not verify_block_pow(b'\x42' * 80, 42, hash16, 17)
 
 
 class TestCrystalHash:
