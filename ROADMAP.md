@@ -23,6 +23,17 @@
 
 ## 📋 Next Up — Build Order
 
+### 0. Verification & Decentralization Track — ACTIVE (Dec 2026)
+
+Phased response to the Dec 8-10 external security audit (Jaroslav Štěpán — independent node + findings). Each phase ships with an external test:
+
+- [ ] **P0 — housekeeping**: align the compact-nBits verification path with consensus leading-zero-bits semantics (audit finding #2 — it would misfire the day it's wired in); ship v089.17 firmware (eFuse provisioning fix: fills all 32 KEY bytes, sets key purpose + write protection); classic v089.15 build. *External test: before/after eFuse inspection on a re-provisioned board.*
+- [ ] **P1 — verification cutover**: /mining/submit recomputes CrystalHash(header, nonce) in verification mode and checks the target; accepted blocks use the board's header; server-side mining retires; block rate = real fleet find-rate. *External test: dual-node A/B (independent node vs public).*
+- [ ] **P2 — quarry registration + attestation**: quarry registration tx on-chain (owner pubkey, name, device fingerprints); devices bound to quarries; attestation signatures verified in submit + consensus; v090 provisioning burns per-device key (KEY1) + pubkey hash (KEY0). *External test: farm provisioned → first multi-device quarry.*
+- [ ] **P3 — P2P gossip**: peer exchange, block/tx relay, heaviest-chain rule; boards submit to any reachable node. *External test: first external node joins the peer set.*
+- [ ] **P4 — quarry economics**: reward routing into quarry balances; withdrawal cap 15% of quarry balance per 1008-block window (height-based, deterministic — no local clocks in consensus). Open design questions under external review: per-quarry cap × permissionless creation (sharding), re-registration lock resets, balance-vs-supply accounting. *External test: farm withdrawal distributions.*
+- [ ] Mesh work tip-tagging (chain/tip tag on ESP-NOW job relay)
+
 ### 1. SX1276 LoRa Driver (point-to-point)
 - [ ] Get T3 silkscreen version (V1.6? V1.6.1?) for pin mapping
 - [ ] SPI driver for SX1276 register interface
