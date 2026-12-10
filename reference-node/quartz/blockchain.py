@@ -40,8 +40,6 @@ PUF_REWARD_MULT = 1.0    # PUF blocks get full reward
 PUF_REQUIRED_HEIGHT = 0
 NON_PUF_REWARD_MULT = 0.0  # Non-PUF blocks earn nothing (always)
 MAX_DIFFICULTY_CHANGE = 0.25  # Max 25% difficulty change per retarget
-EMPTY_BLOCK_GRACE = 10   # Blocks before empty-block penalty kicks in
-EMPTY_BLOCK_PENALTY = 0.9  # 10% reward reduction for empty blocks after grace
 KEY_ROTATION_WARN_AT = 240  # Warn user at WOTS+ sig #240
 KEY_ROTATION_LIMIT = 256  # Max WOTS+ sigs per address
 
@@ -247,20 +245,17 @@ def split_block_reward(total_reward: int) -> tuple:
     return (miner, relayer, quantum)
 
 
-def get_miner_reward(height: int, has_puf: bool = True, is_empty: bool = False,
-                     empty_streak: int = 0) -> int:
-    """Calculate miner's portion of block reward (85% of total).
+def get_miner_reward(height: int, has_puf: bool = True) -> int:
+    """Calculate the miner's portion of the block reward.
 
-    Applies empty block penalty if miner has produced >EMPTY_BLOCK_GRACE
-    consecutive empty blocks.
+    MINER_SHARE = 1.0 — miners take 100% of the total. The old empty-block
+    penalty (10% cut after 10 consecutive empties) was a dev-fund-era
+    vestige — the difference was originally the dev fund's share, and the
+    dev fund was removed from the spec 2026-08. Removed 2026-12-10 after
+    the reward audit showed it never fired once in 272K+ blocks.
     """
     total = get_block_reward(height, has_puf)
     miner, _, _ = split_block_reward(total)
-
-    # Empty block penalty: 10% reduction after grace period
-    if is_empty and empty_streak > EMPTY_BLOCK_GRACE:
-        miner = int(miner * EMPTY_BLOCK_PENALTY)
-
     return miner
 
 
