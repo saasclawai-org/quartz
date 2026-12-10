@@ -232,13 +232,14 @@
     </div>
 
     <div class="download-card" style="margin-top:24px">
-        <h3>Quartz Miner v074 — ESP32-S3</h3>
-        <p style="font-size: 12px; margin-top: 4px;">OLED display support — device ID, battery status, animated mining indicator. USER button cycles screens (ID → Mining → Fleet → Payment). Heltec V3 + LilyGO T3 auto-detected. (v074 is the latest S3 build; v088 pending.)</p>
-        <a href="/firmware/quartz-app-s3-v074.bin" download class="download-btn">Download App</a>
+        <h3>Quartz Miner v089.15 — ESP32-S3</h3>
+        <p style="font-size: 12px; margin-top: 4px;">Heltec V3 + LilyGO T3 auto-detected — OLED display, device ID, battery status, animated mining indicator, USER button cycles screens. v089.15: 🔧 supply-chain provisioning fix — the eFuse key generation now fills all 32 bytes (the upper half used to burn as stack residue — the identical KEY0 suffix across boards) and actually sets the key purpose + write protection; dev warm boots report honestly when no hardware key is available. (First v089.x S3 build — hardware validation pending.)</p>
+        <a href="/downloads/quartz-s3-merged-v08915.bin" download class="download-btn">Download (all-in-one)</a>
+        <a href="/firmware/quartz-app-s3-v08915.bin" download class="download-btn" style="background:var(--surface);color:var(--text);border:1px solid var(--border)">App only</a>
         <a href="/firmware/bootloader-s3-v066.bin" download class="download-btn" style="background:var(--surface);color:var(--text);border:1px solid var(--border)">Bootloader</a>
         <a href="/firmware/partition-table-s3-v066.bin" download class="download-btn" style="background:var(--surface);color:var(--text);border:1px solid var(--border)">Partitions</a>
-        <div class="flash-cmd" style="margin-top:10px">python -m esptool --chip esp32s3 --port COM6 --baud 460800 write_flash 0x0 bootloader-s3-v066.bin 0x10000 partition-table-s3-v066.bin 0x20000 quartz-app-s3-v074.bin</div>
-        <div class="flash-cmd" style="margin-top:6px;font-size:11px">Full reset (wipe, then re-flash): python -m esptool --chip esp32s3 --port COM6 erase_flash — then run the flash command above. Update (keep wallet): flash only 0x20000 quartz-app-s3-v074.bin</div>
+        <div class="flash-cmd" style="margin-top:10px">python -m esptool --chip esp32s3 --port COM6 --baud 460800 write_flash 0x0 quartz-s3-merged-v08915.bin</div>
+        <div class="flash-cmd" style="margin-top:6px;font-size:11px">Full reset (wipe, then re-flash): python -m esptool --chip esp32s3 --port COM6 erase_flash — then flash the all-in-one bin. Update (keep wallet): flash only 0x20000 quartz-app-s3-v08915.bin</div>
     </div>
 
     <div class="download-card" style="margin-top:24px">
