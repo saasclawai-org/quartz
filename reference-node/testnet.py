@@ -1138,6 +1138,28 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     and os.environ.get('QUARTZ_LOCAL_MINE') != '1'
                     and self._do_forward('GET')):
                 return
+            # Freeze guard (2026-12-10): the per-block retarget can climb past
+            # the fleet's reach — observed: the clamp-14 recovery climbed
+            # 14->20 in ~10 fast blocks (the 60-block mean-gap window was
+            # still full of stale clamp-era data), then the fleet found no
+            # block for 47+ min. With no blocks the retarget can never
+            # descend on its own. Boards poll this endpoint every ~1-2s, so
+            # this is the one place that runs during a stall: if the tip is
+            # older than 10x the target block time, descend 2 bits (floor
+            # 14) in BOTH the consensus engine and the chain mirror so served
+            # jobs match expected difficulty.
+            try:
+                _tip_age = time.time() - self.chain.blocks[-1].header.timestamp
+                if (_tip_age > 10 * TESTNET_BLOCK_TIME
+                        and self.chain.current_difficulty > 14):
+                    _old = self.chain.current_difficulty
+                    _new = max(14, _old - 2)
+                    self.chain.consensus.current_difficulty = _new
+                    self.chain.current_difficulty = _new
+                    print(f"🧊 freeze guard: tip {_tip_age:.0f}s old at "
+                          f"difficulty {_old} — descended to {_new}")
+            except Exception:
+                pass
             # Return block template for ESP32 miners
             height = len(self.chain.blocks)
             prev_block = self.chain.blocks[-1]
