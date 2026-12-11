@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://quartzchain.net/</loc><lastmod>2026-12-03</lastmod><priority>1.0</priority></url>
+  <url><loc>https://quartzchain.net/network.html</loc><lastmod>2026-12-11</lastmod><priority>0.7</priority></url>
   <url><loc>https://quartzchain.net/download.html</loc><lastmod>2026-09-11</lastmod><priority>0.8</priority></url>
   <url><loc>https://quartzchain.net/mining.html</loc><lastmod>2026-08-30</lastmod><priority>0.8</priority></url>
   <url><loc>https://quartzchain.net/architecture.html</loc><lastmod>2026-08-30</lastmod><priority>0.8</priority></url>
@@ -33,4 +34,4 @@
   <url><loc>https://quartzchain.net/demos/llm.html</loc><lastmod>2026-09-05</lastmod><priority>0.5</priority></url>
   <url><loc>https://quartzchain.net/demos/paywall.html</loc><lastmod>2026-08-31</lastmod><priority>0.5</priority></url>
   <url><loc>https://quartzchain.net/demos/relay.html</loc><lastmod>2026-09-05</lastmod><priority>0.5</priority></url>
-</urlset>
+<url><loc>https://quartzchain.net/metrics.html</loc><lastmod>2026-12-09</lastmod><priority>0.8</priority></url></urlset>
