@@ -59,7 +59,8 @@
             <span><span class="nlg-dot" style="background:#00d4aa"></span>miner active (&lt;2 min since proof)</span>
             <span><span class="nlg-dot" style="background:#f59e0b"></span>miner idle (&lt;10 min)</span>
             <span><span class="nlg-dot" style="background:#64748b"></span>miner stale</span>
-            <span><span class="nlg-dot" style="background:#9d4edd"></span>gateway node (tip-verified)</span>
+            <span><span class="nlg-dot" style="background:#9d4edd"></span>registered gateway (beacon)</span>
+            <span><span class="nlg-dot" style="background:#4d9ded"></span>registered standby node</span>
             <span><span class="nlg-dot" style="background:#00d4aa"></span>seed node</span>
             <span>node size ∝ hashrate</span>
         </div>
@@ -90,28 +91,32 @@
     function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;'); }
     async function load(){
       try{
-        var pair = await Promise.all([
+        var trio = await Promise.all([
           fetch('/api/v1/info').then(function(r){return r.json();}),
-          fetch('/api/v1/miners/active').then(function(r){return r.json();})
+          fetch('/api/v1/miners/active').then(function(r){return r.json();}),
+          fetch('/api/v1/nodes').then(function(r){return r.json();})
         ]);
-        var info = pair[0];
-        var miners = Array.isArray(pair[1]) ? pair[1] : ((pair[1] && pair[1].miners) || []);
-        draw(info, miners);
+        var info = trio[0];
+        var miners = Array.isArray(trio[1]) ? trio[1] : ((trio[1] && trio[1].miners) || []);
+        var reg = (trio[2] && trio[2].nodes) || [];
+        draw(info, miners, reg);
       }catch(e){
         document.getElementById('nlg-updated').textContent = 'chain data unavailable — retrying…';
       }
     }
-    function draw(info, miners){
+    function draw(info, miners, reg){
       var h = info.height || 0, diff = info.difficulty || 0,
           sup = Math.round(info.total_supply_qz || 0),
           netH = info.network_hashrate_est || 0;
       var online = miners.filter(function(m){ return m.last_submit_ago_s < 120; }).length;
+      var freshGw = reg.some(function(n){ return n.role === 'gateway' && n.last_seen_ago_s < 150; });
       document.getElementById('nlg-stats').innerHTML =
         '<div class="nlg-stat"><b>'+h+'</b><span>block height</span></div>'+
         '<div class="nlg-stat"><b>'+diff+'</b><span>difficulty (bits)</span></div>'+
         '<div class="nlg-stat"><b>'+sup.toLocaleString()+'</b><span>supply QZ</span></div>'+
         '<div class="nlg-stat"><b>'+netH+' H/s</b><span>fleet hashrate (est)</span></div>'+
-        '<div class="nlg-stat"><b>'+online+'/'+miners.length+'</b><span>miners active</span></div>';
+        '<div class="nlg-stat"><b>'+online+'/'+miners.length+'</b><span>miners active</span></div>'+
+        '<div class="nlg-stat"><b>'+reg.length+'</b><span>nodes registered</span></div>';
       var parts = [];
       var N = Math.max(miners.length, 1);
       // edges first (nodes drawn on top)
@@ -131,10 +136,24 @@
         parts.push('<text x="'+x+'" y="'+(y+r+15)+'" text-anchor="middle" font-size="12" fill="#8888a0">'+esc((m.address||'').slice(0,10))+'…</text>');
         parts.push('<text x="'+x+'" y="'+(y+r+29)+'" text-anchor="middle" font-size="10.5" fill="#8888a0" opacity="0.85">'+(m.blocks_found||0)+' blocks · '+(m.hashrate||0)+' H/s</text>');
       });
-      // gateway node (anonymous)
+      // registered nodes (self-reported beacon, anonymous) — inner ring
+      var RN = Math.max(reg.length, 1);
+      reg.forEach(function(n,i){
+        var a = (-90 + i*(360/RN)) * Math.PI/180;
+        var x = SEED.x + 150*Math.cos(a), y = SEED.y + 150*Math.sin(a);
+        var col = n.role === 'gateway' ? '#9d4edd' : '#4d9ded';
+        var fresh = n.last_seen_ago_s < 150;
+        parts.push('<line x1="'+SEED.x+'" y1="'+SEED.y+'" x2="'+x+'" y2="'+y+'" stroke="#2a2a3e" stroke-width="1.6"/>');
+        parts.push('<circle cx="'+x+'" cy="'+y+'" r="15" fill="'+col+'" opacity="'+(fresh?0.92:0.45)+'"/>');
+        parts.push('<text x="'+x+'" y="'+(y+31)+'" text-anchor="middle" font-size="12" fill="#c9a6ee">node '+esc((n.node_id||'').slice(0,8))+'</text>');
+        parts.push('<text x="'+x+'" y="'+(y+45)+'" text-anchor="middle" font-size="10.5" fill="#8888a0" opacity="0.9">'+esc(n.role||'')+' · h '+(n.height||0)+(fresh?' ✓':' (stale)')+'</text>');
+      });
+      // gateway placeholder — shown only until a fresh registered gateway exists
+      if(!freshGw){
       parts.push('<circle cx="'+GW.x+'" cy="'+GW.y+'" r="20" fill="#9d4edd" opacity="0.9"/>');
       parts.push('<text x="'+GW.x+'" y="'+(GW.y-40)+'" text-anchor="middle" font-size="13" fill="#c9a6ee">gateway node</text>');
       parts.push('<text x="'+GW.x+'" y="'+(GW.y-25)+'" text-anchor="middle" font-size="11" fill="#8888a0">tip-verified · anonymous</text>');
+      }
       // seed node
       parts.push('<circle cx="'+SEED.x+'" cy="'+SEED.y+'" r="30" fill="#00d4aa"/>');
       parts.push('<text x="'+SEED.x+'" y="'+(SEED.y+54)+'" text-anchor="middle" font-size="13" fill="#e4e4ef">seed node</text>');

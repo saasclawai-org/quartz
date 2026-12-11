@@ -109,6 +109,28 @@ TESTNET_BLOCK_TIME = 30  # 30 second blocks for fast testing
 DATA_DIR = os.path.join(os.path.dirname(__file__), 'testnet-data')
 CHAIN_FILE = os.path.join(DATA_DIR, 'chain.json')
 PENDING_MSGS_FILE = os.path.join(DATA_DIR, 'pending_msgs.json')
+NODES_FILE = os.path.join(DATA_DIR, 'nodes.json')
+
+
+def _load_node_registry():
+    """Anonymous node-beacon registry for the public network graph.
+    Self-reported {node_id, role, height}; node_id is a random per-node
+    hex tag — no identity, no IPs stored anywhere."""
+    try:
+        with open(NODES_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _save_node_registry(reg):
+    try:
+        _tmp = NODES_FILE + '.tmp'
+        with open(_tmp, 'w') as f:
+            json.dump(reg, f)
+        os.replace(_tmp, NODES_FILE)
+    except Exception:
+        pass
 
 # Dev fund wallet (persistent)
 DEV_WALLET_FILE = os.path.join(DATA_DIR, 'dev-wallet.json')
@@ -1267,6 +1289,25 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             except OSError:
                 self.json_error(500, "Snapshot unavailable")
 
+        elif path == '/api/v1/nodes':
+            # Public node registry for the network graph — self-reported,
+            # anonymous (node_id only; no IPs stored or served).
+            _reg = getattr(self.chain, 'node_registry', None)
+            if _reg is None:
+                _reg = _load_node_registry()
+            _now = time.time()
+            _nodes = []
+            for _nid, _e in _reg.items():
+                _nodes.append({
+                    'node_id': _nid,
+                    'role': _e.get('role'),
+                    'height': _e.get('height'),
+                    'last_seen_ago_s': max(0, int(_now - _e.get('last_seen', 0))),
+                })
+            _nodes.sort(key=lambda n: n['last_seen_ago_s'])
+            self.json_response({'nodes': _nodes,
+                                'chain_height': len(self.chain.blocks) - 1})
+
         elif path == '/api/v1/blocks/recent':
             self.json_response(self.chain.get_recent_blocks(20))
 
@@ -1806,6 +1847,46 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 "confirmations": 0,
                 "est_confirm_seconds": 30,
             })
+
+        elif path == '/api/v1/nodes/register':
+            # Anonymous node beacon (2026-12-11): nodes self-register for the
+            # public network graph — {node_id, role, height}, node_id being
+            # a random per-node hex tag (no identity). Self-reported by
+            # design; per-IP rate-limited in memory only (IPs are never
+            # stored or shown); entries expire after 1h without a beacon.
+            # NOTE: `body` is parsed upstream in do_POST — never re-read
+            # self.rfile here (an exhausted stream blocks forever).
+            _nid = str(body.get('node_id', ''))[:32]
+            _role = str(body.get('role', 'standby'))[:16]
+            try:
+                _h = max(0, min(10**9, int(body.get('height', 0))))
+            except Exception:
+                _h = 0
+            _hexok = len(_nid) >= 8 and all(c in '0123456789abcdef' for c in _nid)
+            if not _hexok or _role not in ('gateway', 'standby', 'seed'):
+                self.json_error(400, 'node_id must be 8-32 hex chars; role gateway|standby|seed')
+                return
+            if not hasattr(self.chain, 'node_registry'):
+                self.chain.node_registry = _load_node_registry()
+            _reg = self.chain.node_registry
+            _now = time.time()
+            _rate = getattr(self.chain, '_node_reg_rate', None)
+            if _rate is None:
+                _rate = self.chain._node_reg_rate = {}
+            if len(_rate) > 10000:
+                _rate.clear()
+            _client = self.client_address[0]
+            if _now - _rate.get(_client, 0) < 20:
+                self.json_error(429, 'slow down')
+                return
+            _rate[_client] = _now
+            _entry = _reg.get(_nid, {'first_seen': _now})
+            _entry.update({'role': _role, 'height': _h, 'last_seen': _now})
+            _reg[_nid] = _entry
+            for _k in [k for k, v in _reg.items() if _now - v.get('last_seen', 0) > 3600]:
+                _reg.pop(_k)
+            _save_node_registry(_reg)
+            self.json_response({'ok': True, 'nodes': len(_reg)})
 
         elif path == '/api/v1/mining/submit':
             # Hybrid submit: relay-first (block built at the strongest tip
