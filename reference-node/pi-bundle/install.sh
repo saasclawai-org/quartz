@@ -26,10 +26,30 @@ else
     || echo "PyNaCl: not installable — node runs watch-only (fine for standby)"
 fi
 
+# 2b. REQUIRED since the P1 verification cutover (2026-12-11): block
+#     validation verifies firmware-exact CrystalHash PoW (AES-256-CTR
+#     scratchpad) — that is NOT stdlib. Without it the node bootstraps
+#     from its snapshot but cannot validate/apply incrementally synced
+#     blocks (it stalls at snapshot height).
+if python3 -c "import Crypto.Cipher.AES" 2>/dev/null; then
+  echo "pycryptodome: already present"
+else
+  ( apt-get install -y python3-pycryptodome 2>/dev/null \
+      || pip3 install --break-system-packages pycryptodome 2>/dev/null \
+      || pip3 install pycryptodome 2>/dev/null ) \
+    && echo "pycryptodome: installed (PoW verification OK)" \
+    || echo "⚠️  pycryptodome MISSING — node serves its snapshot but cannot validate synced blocks."
+  echo "    Fix manually: sudo apt install python3-pycryptodome"
+fi
+
 # 3. Install files. Keep an existing chain.json — a reinstall must
 #    not clobber live state with the (older) bundle-baked snapshot.
 mkdir -p "$DEST"
 cp -r "$DIR/quartz" "$DIR/testnet.py" "$DEST/"
+# Consensus mode MUST match the network (adopt = P1 verification cutover,
+# 2026-12-11): without this file the node defaults to legacy and would
+# reject every CrystalHash-mined block it syncs.
+cp "$DIR/p1-mode.txt" "$DEST/"
 # LLM node (optional flavor): script only; service/key handled below.
 # A missing llm_node.py (bare bundle) just means no LLM flavor — not an error.
 [ -f "$DIR/llm_node.py" ] && cp "$DIR/llm_node.py" "$DEST/"

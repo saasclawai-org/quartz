@@ -945,7 +945,16 @@ class QuartzChain:
         # STALE whenever the hash algorithm or fleet changes (the P1 cutover
         # descended it to 11 on templates-era gap distortion) — force the
         # fleet-reachable level at load; the retarget manages it from there.
-        self.current_difficulty = 13
+        # 2026-12-11: standby nodes (QUARTZ_PEERS set) RESTORE the stored
+        # value instead — it is the difficulty the chain was actually mined
+        # at, and forcing the floor here made incremental sync reject every
+        # block whenever the live estimator legitimately sat below the floor
+        # (the 12-drift window). A genuinely stale file still degrades to
+        # the snapshot resync; the retarget manages the restored value.
+        if os.environ.get('QUARTZ_PEERS'):
+            self.current_difficulty = int(data.get('current_difficulty') or 13)
+        else:
+            self.current_difficulty = 13
         self.synthetic_utxos = data.get('synthetic_utxos', [])
         # Restore pending (unconfirmed) messages — incl. name registry entries.
         # pending_msgs.json is authoritative (written on every message POST);

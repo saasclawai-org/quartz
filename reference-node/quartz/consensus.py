@@ -669,14 +669,28 @@ def validate_block(block: Block, height: int, prev_block: Optional[Block],
         # callers that don't stash (legacy/external paths — unchanged).
         _ser = getattr(block, '_p1_raw_header', None) or block.header.serialize()
         _p1_nonce = getattr(block, '_p1_nonce', block.header.nonce)
+        # Sync/replay path: a deserialized block carries no _p1_raw_header
+        # stash, and classic boards' as-mined buffer keeps the nonce FIELD
+        # at 0 (nonce appended separately) — the re-serialized (nonce-
+        # embedded) form never reproduces their proof (2026-12-11: pi-node
+        # sync rejected every classic-board block and fell back to trusting
+        # the whole snapshot). Try the as-stored form first (C3 boards
+        # embed the nonce; the raw stash hits here too), then the
+        # zeroed-nonce-field form = the classic as-mined input.
+        _cands = [_ser]
+        if len(_ser) == 80 and not getattr(block, '_p1_raw_header', None):
+            _cands.append(_ser[:76] + b'\x00\x00\x00\x00')
         header_hash = None
-        for _sz in (16384, 32768, SCRATCHPAD_SIZE):
-            for _fb in (True, False):
-                _vh = crystal_hash_firmware(_ser, _p1_nonce,
-                                            scratchpad_size=_sz,
-                                            software_hmac_fallback=_fb)
-                if check_difficulty(_vh, block.header.difficulty_target):
-                    header_hash = _vh
+        for _cand in _cands:
+            for _sz in (16384, 32768, SCRATCHPAD_SIZE):
+                for _fb in (True, False):
+                    _vh = crystal_hash_firmware(_cand, _p1_nonce,
+                                                scratchpad_size=_sz,
+                                                software_hmac_fallback=_fb)
+                    if check_difficulty(_vh, block.header.difficulty_target):
+                        header_hash = _vh
+                        break
+                if header_hash is not None:
                     break
             if header_hash is not None:
                 break

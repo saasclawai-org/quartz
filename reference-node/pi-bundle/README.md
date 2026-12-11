@@ -1,8 +1,27 @@
 # Quartz Pi Node — your own gateway on the Quartz network
 
 A full Quartz node + mining gateway that runs on any Raspberry Pi (or any
-Linux box, ARM or x86). Pure Python 3 stdlib — zero dependencies, ~80 MB RAM,
-<1% CPU. A Pi Zero 2 W is enough; Pi 4/5 is luxury.
+Linux box, ARM or x86). Pure Python 3 — stdlib plus two small deps the
+installer handles (PyNaCl for wallet signing, pycryptodome for PoW
+verification), ~80 MB RAM, <1% CPU. A Pi Zero 2 W is enough; Pi 4/5 is
+luxury.
+
+## What's new in the 2026-12-11 build
+
+- Node code is the post-P1 **verification node**: every accepted block is
+  verified with firmware-exact CrystalHash PoW over the miner's as-mined
+  input. The P1 adoption cutover (2026-12-11) retired server-side mining
+  network-wide — blocks exist only because boards mined them.
+- nBits-aligned difficulty encoding, coinbase v3 height-commit consensus
+  (BIP34-style), fresh-chain accounting fixes (P0.5).
+- Ships the **fresh chain snapshot** (~2 MB): genesis 2026-12-11. The old
+  274k-block chain was reset and archived at 04:03 UTC.
+- The node's own software miner is **disabled** (`QUARTZ_NO_MINER=1`): this
+  node verifies, serves, and relays your LAN miners' work upstream. CPU
+  mining is pointless against CrystalHash hardware.
+- New required dep: **pycryptodome** — PoW verification is AES-256-CTR
+  based, not stdlib. The installer handles it; without it the node serves
+  its snapshot but cannot validate/apply incrementally synced blocks.
 
 ## What this is
 
@@ -84,11 +103,12 @@ Environment=QUARTZ_PEERS=https://quartzchain.net,http://192.168.1.42:21100
 ```
 
 Every peer is polled; the node syncs **incrementally** (batched blocks + a
-tiny state payload — kilobytes, not the 31 MB snapshot) from whichever peer
+tiny state payload — kilobytes, not the full snapshot) from whichever peer
 is furthest ahead. Foreign blocks pass full consensus validation
-(prev-hash linkage + PoW + UTXO rules) before being applied. The 31 MB
-snapshot is only pulled when bootstrapping (>200 blocks behind) or on deep
-divergence. If a peer is unreachable it is skipped for that poll; if all
+(prev-hash linkage + PoW + UTXO rules) before being applied. The full
+snapshot (~2 MB on the fresh chain) is only pulled when bootstrapping
+(>200 blocks behind) or on deep divergence. If a peer is unreachable it is
+skipped for that poll; if all
 are, the node keeps serving its last good state.
 
 Add YOUR node to other people's peer lists — any node can serve the chain
@@ -148,6 +168,24 @@ Behind a home router the Pi is LAN-only by default. Options:
   → exposes `quartz-pi.yourdomain` to the node port
 - **Port-forward** 21100 (or reverse-proxy 443 → 21100 with nginx/caddy)
 - **LAN-only** is fine too: miners/bridge on your LAN use it directly
+
+## Upgrading from a pre-2026-12-11 bundle
+
+The chain was RESET on 2026-12-11 (fresh chain from block 0; the old
+274k-block chain is archived, not deleted). If your node still holds
+pre-reset chain data — or chain data written by an older bundle's parser —
+wipe it so the bundle snapshot bootstraps cleanly:
+
+```bash
+sudo systemctl stop quartz-node
+sudo rm /opt/quartz-node/testnet-data/chain.json
+sudo bash install.sh
+```
+
+The installer never clobbers `llm-node-key.json`, wallets, or any files it
+doesn't ship. If you customized `testnet.py` or the `quartz/` package on
+the Pi itself, back your changes up first — the installer replaces node
+code with the bundle version.
 
 ## Future
 
