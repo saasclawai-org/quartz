@@ -1150,12 +1150,15 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             # jobs match expected difficulty.
             try:
                 _tip_age = time.time() - self.chain.blocks[-1].header.timestamp
+                _last_d = getattr(self.chain, '_last_guard_descend', 0)
                 if (_tip_age > 10 * TESTNET_BLOCK_TIME
-                        and self.chain.current_difficulty > 14):
+                        and self.chain.current_difficulty > 14
+                        and time.time() - _last_d > 60):
                     _old = self.chain.current_difficulty
                     _new = max(14, _old - 2)
                     self.chain.consensus.current_difficulty = _new
                     self.chain.current_difficulty = _new
+                    self.chain._last_guard_descend = time.time()
                     print(f"🧊 freeze guard: tip {_tip_age:.0f}s old at "
                           f"difficulty {_old} — descended to {_new}")
             except Exception:
