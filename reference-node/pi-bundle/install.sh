@@ -43,12 +43,18 @@ fi
 if python3 -c "import Crypto.Cipher.AES" 2>/dev/null; then
   echo "pycryptodome: already present"
 else
+  # Fallback chain mirrors what worked on the real Pi 2026-12-11: apt
+  # package unavailable on his release → bootstrap python3-pip → pip
+  # (PEP 668 needs --break-system-packages on bookworm+).
   ( apt-get install -y python3-pycryptodome 2>/dev/null \
+      || { apt-get install -y python3-pip 2>/dev/null \
+             && pip3 install --break-system-packages pycryptodome 2>/dev/null; } \
       || pip3 install --break-system-packages pycryptodome 2>/dev/null \
       || pip3 install pycryptodome 2>/dev/null ) \
+    && python3 -c "import Crypto.Cipher.AES" 2>/dev/null \
     && echo "pycryptodome: installed (PoW verification OK)" \
     || echo "⚠️  pycryptodome MISSING — node serves its snapshot but cannot validate synced blocks."
-  echo "    Fix manually: sudo apt install python3-pycryptodome"
+  echo "    Fix manually: sudo apt-get install -y python3-pip; sudo pip3 install --break-system-packages pycryptodome"
 fi
 
 # 3. Install files. Keep an existing chain.json — a reinstall must
