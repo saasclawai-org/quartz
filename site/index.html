@@ -56,6 +56,18 @@
         </div>
     </div>
 
+    <!-- Live Network -->
+    <section id="network" style="background: var(--surface); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);">
+        <div class="container">
+            <h2>The network, live</h2>
+            <p class="section-subtitle">Every node and miner on the testnet, drawn from public chain data — no IPs, no locations, on-chain addresses only.</p>
+            <div class="nlg-stats" id="nlg-stats"><div class="nlg-stat"><b>…</b><span>loading chain data</span></div></div>
+            <div class="nlg-wrap"><svg id="nlg-svg" viewBox="0 0 1000 640" role="img" aria-label="Live Quartz network graph"></svg></div>
+            <div class="nlg-updated" id="nlg-updated"></div>
+            <p style="font-size:13px;color:var(--muted);margin-top:12px"><span class="nlg-dot" style="background:#00d4aa"></span>active miner &nbsp;·&nbsp; <span class="nlg-dot" style="background:#9d4edd"></span>registered gateway &nbsp;·&nbsp; nodes self-register anonymously — <a href="/network.html" style="color:var(--accent)">full network view</a></p>
+        </div>
+    </section>
+
     <!-- How Quartz Mining Works -->
     <section id="how-it-works">
         <div class="container">
@@ -163,5 +175,6 @@
             <p style="margin-top: 12px; font-size: 11px; color: var(--muted); max-width: 600px;">Quartz is a decentralized, open-source protocol. No entity controls, issues, or redeems QZ. This website provides information and non-custodial tools only. Nothing here is financial advice. QZ has no guaranteed value.</p>
         </div>
     </footer>
+    <script src="/js/network-graph.js"></script>
 </body>
 </html>

@@ -189,3 +189,17 @@ footer a { color: var(--accent); text-decoration: none; }
     .stats { grid-template-columns: 1fr; }
     .container { padding: 0 14px; }
 }
+
+/* ---- network graph (network.html + index.html embed) ---- */
+.nlg-stats { display:flex; flex-wrap:wrap; gap:14px; margin:18px 0 8px; }
+.nlg-stat { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:10px 16px; min-width:130px; }
+.nlg-stat b { display:block; font-size:20px; color:var(--accent); font-family:var(--mono); }
+.nlg-stat span { font-size:12px; color:var(--muted); }
+.nlg-wrap { background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:10px; margin-top:10px; }
+.nlg-wrap svg { width:100%; height:auto; display:block; }
+.nlg-legend { display:flex; flex-wrap:wrap; gap:18px; margin-top:14px; font-size:13px; color:var(--muted); }
+.nlg-dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; vertical-align:middle; }
+.nlg-note { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px 18px; margin-top:18px; font-size:13.5px; color:var(--muted); line-height:1.6; }
+.nlg-note b { color:var(--text); }
+.nlg-updated { font-size:12px; color:var(--muted); margin-top:10px; font-family:var(--mono); }
+.nlg-wrap svg text { font-family: var(--mono), monospace; }
