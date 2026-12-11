@@ -1380,6 +1380,45 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             self.json_response({'events': list(ADJ_EVENTS),
                                 'chain_height': len(self.chain.blocks) - 1})
 
+        elif path == '/api/v1/nodes/register':
+            # GET variant of the beacon register (2026-12-11): Cloudflare
+            # blocks POSTs from some egress IPs at the edge (observed: the
+            # Pi's tunnel egress got 403 on POST while its GETs pass all
+            # day), so beacons can also register via query params. Same
+            # validation + per-IP rate limit as the POST form.
+            qs = parse_qs(parsed.query)
+            _nid = str(qs.get('node_id', [''])[0])[:32]
+            _role = str(qs.get('role', ['standby'])[0])[:16]
+            try:
+                _h = max(0, min(10**9, int(qs.get('height', ['0'])[0])))
+            except Exception:
+                _h = 0
+            _hexok = len(_nid) >= 8 and all(c in '0123456789abcdef' for c in _nid)
+            if not _hexok or _role not in ('gateway', 'standby', 'seed'):
+                self.json_error(400, 'node_id must be 8-32 hex chars; role gateway|standby|seed')
+                return
+            if not hasattr(self.chain, 'node_registry'):
+                self.chain.node_registry = _load_node_registry()
+            _reg = self.chain.node_registry
+            _now = time.time()
+            _rate = getattr(self.chain, '_node_reg_rate', None)
+            if _rate is None:
+                _rate = self.chain._node_reg_rate = {}
+            if len(_rate) > 10000:
+                _rate.clear()
+            _client = self.client_address[0]
+            if _now - _rate.get(_client, 0) < 20:
+                self.json_error(429, 'slow down')
+                return
+            _rate[_client] = _now
+            _entry = _reg.get(_nid, {'first_seen': _now})
+            _entry.update({'role': _role, 'height': _h, 'last_seen': _now})
+            _reg[_nid] = _entry
+            for _k in [k for k, v in _reg.items() if _now - v.get('last_seen', 0) > 3600]:
+                _reg.pop(_k)
+            _save_node_registry(_reg)
+            self.json_response({'ok': True, 'nodes': len(_reg)})
+
         elif path == '/api/v1/blocks/recent':
             self.json_response(self.chain.get_recent_blocks(20))
 

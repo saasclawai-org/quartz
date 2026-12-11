@@ -2,13 +2,16 @@
 """Quartz node beacon — anonymous self-registration for the public network
 graph at https://quartzchain.net/network.html
 
-Posts {node_id, role, height} to the seed every run. Cron it every 2 min
-(root if /opt/quartz-node is root-owned):
+Registers {node_id, role, height} via GET query params (2026-12-11:
+Cloudflare blocks POSTs from some egress IPs — the GET path rides the same
+transport as the node's sync traffic). Cron it every 2 min (root if
+/opt/quartz-node is root-owned):
 
     */2 * * * * python3 /opt/quartz-node/beacon.py >/dev/null 2>&1
 
 node_id: a random 32-hex tag generated once per node (no identity)."""
 import json, os, sys, urllib.request
+from urllib.parse import urlencode
 
 SEED = os.environ.get('QUARTZ_BEACON_URL', 'https://quartzchain.net/api/v1/nodes/register')
 NODE_DIR = os.environ.get('QUARTZ_NODE_DIR', '/opt/quartz-node')
@@ -31,8 +34,8 @@ try:
 except Exception:
     height = 0
 
-body = json.dumps({'node_id': node_id, 'role': ROLE, 'height': height}).encode()
-req = urllib.request.Request(SEED, data=body, headers={'Content-Type': 'application/json'})
+qs = urlencode({'node_id': node_id, 'role': ROLE, 'height': height})
+req = urllib.request.Request(SEED + '?' + qs)
 try:
     print(urllib.request.urlopen(req, timeout=10).read().decode())
 except Exception as e:
