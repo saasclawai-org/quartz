@@ -310,20 +310,25 @@ def retarget_difficulty_bits(current_bits: int, blocks: list,
     """Calculate new difficulty bits — boundary retargeting.
 
     Difficulty steps in whole bits (2x each), so this policy only corrects
-    when the observed mean gap leaves the band the current bits represent —
+    when the observed median gap leaves the band the current bits represent —
     [0.5x, 2x] of target. Inside that band, holding is optimal: stepping
     overshoots the other way, and a deadband narrower than the step size
     ping-pongs (0.75/1.25 thresholds with 2x steps caused the
     burst/drought sawtooth this replaces).
 
-    - Estimator: mean gap of the last 60 blocks, each gap capped at 4x
-      target so a single stall gap can't dominate the window. Mean — not
-      median — is the metric difficulty targets (median hides the burst
-      tail).
+    - Estimator: MEDIAN gap of the last 60 blocks, each gap capped at 4x
+      target. Changed 2026-12-11 from mean to median: bursts of queued
+      submissions (post-stall recovery drains, fleet simulators) corrupt a
+      mean into climbing past the fleet's ceiling — observed 2026-12-10:
+      the clamp-14 recovery climbed 14->20 on a stale fast-window mean and
+      froze the chain twice. The median tracks the sustained rate and
+      ignores burst outliers; stalls stay capped and cannot dominate the
+      way they would a mean.
     - Fires every block (RETARGET_PERIOD=1): responds to hashrate jumps
       within ~10-20 blocks instead of ~37+ minutes.
-    - Emergency: mean gap <1/4x or >4x of target → ±2 bits at once
-      (fleet jumps like 3→7 boards in a day).
+    - Asymmetric steps (2026-12-11): climbs are +1 only — overshoot is the
+      enemy (a climb past the fleet ceiling stalls the chain); descents
+      stay -1/-2 — stalls hurt, easy difficulty doesn't.
 
     Bounds: integer-bits quantization keeps block time within ~[T/2, 2T]
     between bit steps; the de-quantized fractional target (phase 2, v090
@@ -334,22 +339,22 @@ def retarget_difficulty_bits(current_bits: int, blocks: list,
 
     window = min(60, len(blocks) - 1)
 
-    # Cap each gap at 4x target before averaging — a single stall gap
-    # (node outage, freeze) would otherwise dominate the mean for the next
-    # 60 blocks and crash difficulty to the floor once mining resumes
-    # (2026-12-09 freeze recovery).
+    # Cap each gap at 4x target before taking the median — a single stall
+    # gap (node outage, freeze) must not shift the estimator, and the
+    # median already ignores burst outliers (2026-12-11: mean -> median
+    # after the climb-overshoot stalls; the freeze guard is the backstop).
     gaps = [b.header.timestamp - a.header.timestamp
             for a, b in zip(blocks[-(window + 1):], blocks[-window:])]
     gap_cap = 4 * target_block_time
-    actual_time = max(sum(min(g, gap_cap) for g in gaps), 1)
-    expected_time = window * target_block_time
+    capped = sorted(min(g, gap_cap) for g in gaps)
+    median_gap = capped[len(capped) // 2]
+    actual_time = max(median_gap, 1)
+    expected_time = target_block_time
 
     ratio = actual_time / expected_time
 
-    if ratio < 0.25:
-        new_bits = current_bits + 2      # emergency: >4x fast
-    elif ratio < 0.50:
-        new_bits = current_bits + 1      # blocks too fast
+    if ratio < 0.50:
+        new_bits = current_bits + 1      # climb slowly — overshoot is the enemy
     elif ratio > 4.0:
         new_bits = current_bits - 2      # emergency: >4x slow
     elif ratio > 2.0:
