@@ -969,6 +969,124 @@ class QuartzChain:
 INITIAL_GENESIS_REWARD = 50 * 10**8  # 50 QZ
 
 
+def _p1_verify_share(chain, job_id, nonce, header_hex, miner_addr):
+    """P1 stage 1 — verify-only share checking (2026-12-11).
+
+    ASYNC: the submit handler only ENQUEUES the share here (microseconds);
+    a background verifier thread does the actual checking. Running the
+    verification-mode CrystalHash inline cost ~1s of GIL-heavy Python per
+    share and stalled the API during submission bursts (observed live
+    2026-12-11 ~11:07 — concurrent polls/curls starved mid-wave).
+
+    Purely observational — the caller still builds blocks server-side.
+    Checks per share: see _p1_verify_one.
+    """
+    stats = getattr(chain, '_verify_stats', None)
+    if stats is None:
+        stats = chain._verify_stats = {
+            'mode': 'P1-stage1-verify-only',
+            'started_at': time.time(),
+            'shares': 0, 'structural_pass': 0, 'unknown_job': 0,
+            'header_mismatch': 0, 'pow_pass': 0, 'pow_fail': 0,
+            'verify_errors': 0, 'queue_dropped': 0,
+        }
+
+    q = getattr(chain, '_verify_queue', None)
+    if q is None:
+        import queue as _q
+        q = chain._verify_queue = _q.Queue(maxsize=500)
+
+    t = getattr(chain, '_verify_thread', None)
+    if t is None or not t.is_alive():
+        import threading as _th
+        t = _th.Thread(target=_p1_verify_worker, args=(chain,),
+                       daemon=True, name='p1-verify')
+        chain._verify_thread = t
+        t.start()
+
+    try:
+        q.put_nowait((job_id, nonce, header_hex, miner_addr))
+    except Exception:
+        # queue full — drop the oldest pending share, take this one
+        stats['queue_dropped'] += 1
+        try:
+            q.get_nowait()
+        except Exception:
+            pass
+        try:
+            q.put_nowait((job_id, nonce, header_hex, miner_addr))
+        except Exception:
+            stats['queue_dropped'] += 1
+
+
+def _p1_verify_worker(chain):
+    """Background verifier loop for P1 stage 1 (daemon)."""
+    import queue as _q
+    q = chain._verify_queue
+    while True:
+        try:
+            job_id, nonce, header_hex, miner_addr = q.get(timeout=30)
+        except _q.Empty:
+            continue
+        try:
+            _p1_verify_one(chain, job_id, nonce, header_hex, miner_addr)
+        except Exception:
+            stats = chain._verify_stats
+            stats['verify_errors'] = stats.get('verify_errors', 0) + 1
+
+
+def _p1_verify_one(chain, job_id, nonce, header_hex, miner_addr):
+    """One share's verification checks + stats (runs on the verifier thread).
+
+      1. Structural — did the board hash the header we actually served
+         for this job_id? (anti-fabrication baseline)
+      2. PoW (verification mode) — recompute CrystalHash v2 without the
+         eFuse key and check the target. The hardware-gated hash can't
+         be reproduced server-side (that trust anchor is P2's attestation
+         layer), so the pass rate measures cross-implementation alignment:
+         boards whose hash path matches the node's verification mode pass;
+         HMAC-active boards won't.
+    """
+    stats = chain._verify_stats
+    stats['shares'] += 1
+
+    addr_key = (miner_addr or '?')[:16]
+    per = stats.setdefault('by_addr', {}).setdefault(
+        addr_key, {'shares': 0, 'structural_pass': 0, 'pow_pass': 0})
+    per['shares'] += 1
+
+    jobs = getattr(chain, '_served_jobs', None) or {}
+    job = jobs.get(job_id)
+    header_bytes = bytes.fromhex(header_hex) if header_hex else b''
+
+    if job is None:
+        stats['unknown_job'] += 1
+    elif header_bytes == job['header_bytes']:
+        stats['structural_pass'] += 1
+        per['structural_pass'] += 1
+    else:
+        stats['header_mismatch'] += 1
+
+    if len(header_bytes) == 80 and job is not None:
+        try:
+            from quartz.crystal_hash import crystal_hash_v2, check_difficulty
+            vh = crystal_hash_v2(header_bytes, int(nonce), device_key=None)
+            if check_difficulty(vh, job['target_bits']):
+                stats['pow_pass'] += 1
+                per['pow_pass'] += 1
+            else:
+                stats['pow_fail'] += 1
+        except Exception:
+            stats['verify_errors'] += 1
+
+    if stats['shares'] % 100 == 0:
+        sp = stats['pow_pass']
+        print(f"🔍 P1-verify: {stats['shares']} shares | structural "
+              f"{stats['structural_pass']} | pow(verify-mode) {sp} | "
+              f"unknown_job {stats['unknown_job']} | mismatches "
+              f"{stats['header_mismatch']} | errors {stats['verify_errors']}")
+
+
 class QuartzAPIHandler(BaseHTTPRequestHandler):
     """HTTP API for block explorer and wallets."""
 
@@ -1227,8 +1345,29 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 0,
             )
 
+            _job_id = f"job_{height}_{int(time.time())}"
+
+            # P1 stage 1 (2026-12-11): track served jobs so /mining/submit
+            # can verify shares against what we actually served.
+            _jobs = getattr(self.chain, '_served_jobs', None)
+            if _jobs is None:
+                _jobs = self.chain._served_jobs = {}
+            _jobs[_job_id] = {
+                'header_bytes': header_bytes,
+                'target_bits': self.chain.current_difficulty,
+                'served_at': time.time(),
+                'served_height': height,
+            }
+            if len(_jobs) > 12000:
+                # Boards mine a served job for MINUTES (per-board find time
+                # ≈ 10 min at difficulty 14) and their submits reference the
+                # ORIGINAL job_id — retention must outlast the find window.
+                # ~10 jobs/s served → 12000 ≈ 20+ min of history.
+                for _k in list(_jobs)[:3000]:
+                    _jobs.pop(_k, None)
+
             self.json_response({
-                "job_id": f"job_{height}_{int(time.time())}",
+                "job_id": _job_id,
                 "height": height,
                 "header": header_bytes.hex(),
                 "target_bits": self.chain.current_difficulty,
@@ -1368,6 +1507,15 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
 
         elif path.startswith('/api/v1/inference/result/'):
             self.handle_inference_result(path.split('/')[-1])
+
+        elif path == '/api/v1/mining/verify-stats':
+            # P1 stage 1 (2026-12-11): verification-mode share stats
+            stats = getattr(self.chain, '_verify_stats', None)
+            if stats is None:
+                self.json_response({"mode": "P1-stage1-verify-only", "shares": 0,
+                                    "note": "no shares verified yet"})
+            else:
+                self.json_response(stats)
 
         elif path == '/api/v1/dev-fund':
             info = self.chain.get_chain_info()
@@ -1588,6 +1736,15 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             self.chain.miner_stats[key]['hashrate'] = hashrate or self.chain.miner_stats[key].get('hashrate', 28)
             self.chain.miner_stats[key]['last_submit'] = time.time()
             self.chain.miner_stats[key]['blocks_found'] = self.chain.miner_stats[key].get('blocks_found', 0) + 1
+
+            # P1 stage 1 (2026-12-11): verify-only share checking — measure
+            # what would pass verification without touching block building.
+            try:
+                _p1_verify_share(self.chain, job_id, nonce, header_hex, miner_addr)
+            except Exception:
+                _vs = getattr(self.chain, '_verify_stats', None)
+                if _vs is not None:
+                    _vs['verify_errors'] = _vs.get('verify_errors', 0) + 1
 
             # Accept the share and mine a real block
             block = self.chain.mine_block(miner_id, f"ESP32-{job_id[:8]}", miner_addr=miner_addr or None)
