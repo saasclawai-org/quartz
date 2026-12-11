@@ -313,58 +313,45 @@ def adjust_difficulty(current_target: int, actual_time: int, expected_time: int)
 
 def retarget_difficulty_bits(current_bits: int, blocks: list,
                               target_block_time: int) -> int:
-    """Calculate new difficulty bits — boundary retargeting.
+    """Calculate new difficulty bits — rate-based retargeting.
 
-    Difficulty steps in whole bits (2x each), so this policy only corrects
-    when the observed median gap leaves the band the current bits represent —
-    [0.5x, 2x] of target. Inside that band, holding is optimal: stepping
-    overshoots the other way, and a deadband narrower than the step size
-    ping-pongs (0.75/1.25 thresholds with 2x steps caused the
-    burst/drought sawtooth this replaces).
+    Changed 2026-12-11 03:2x from per-gap statistics (mean, then median)
+    to a BLOCK-RATE estimator. The decorative server-mining path produces
+    bimodal timestamps — 0-2s queue-drain bursts interleaved with long
+    real-find gaps — and no per-gap statistic is meaningful on that
+    distribution: the mean chased stalls, the median chased bursts, and
+    both climbed past the fleet's ceiling (14->20 on 2026-12-10, 14->18 on
+    2026-12-11) before stalling the chain. The honest signal is how many
+    blocks landed in the last 600s vs the target rate (600 / target time)
+    — bursts and stalls both wash out over the window.
 
-    - Estimator: MEDIAN gap of the last 60 blocks, each gap capped at 4x
-      target. Changed 2026-12-11 from mean to median: bursts of queued
-      submissions (post-stall recovery drains, fleet simulators) corrupt a
-      mean into climbing past the fleet's ceiling — observed 2026-12-10:
-      the clamp-14 recovery climbed 14->20 on a stale fast-window mean and
-      froze the chain twice. The median tracks the sustained rate and
-      ignores burst outliers; stalls stay capped and cannot dominate the
-      way they would a mean.
-    - Fires every block (RETARGET_PERIOD=1): responds to hashrate jumps
-      within ~10-20 blocks instead of ~37+ minutes.
-    - Asymmetric steps (2026-12-11): climbs are +1 only — overshoot is the
-      enemy (a climb past the fleet ceiling stalls the chain); descents
-      stay -1/-2 — stalls hurt, easy difficulty doesn't.
-
-    Bounds: integer-bits quantization keeps block time within ~[T/2, 2T]
-    between bit steps; the de-quantized fractional target (phase 2, v090
-    fleets) removes that band.
+    - Bands: climb +1 when the rate exceeds 1.5x target; hold within
+      [0.5x, 1.5x]; descend -1 below 0.5x and -2 below 0.25x. Climbs stay
+      +1 (overshoot is the enemy); descents stay fast (stalls hurt).
+    - The freeze guard (/mining/work, tip age > 10x target) remains the
+      hard-stall backstop.
     """
     if len(blocks) < 2:
         return current_bits
 
-    window = min(60, len(blocks) - 1)
+    now = time.time()
+    window_s = 600
+    cutoff = now - window_s
+    count = 0
+    for b in reversed(blocks):
+        if b.header.timestamp < cutoff:
+            break
+        count += 1
+    expected_count = max(1.0, window_s / float(target_block_time))
 
-    # Cap each gap at 4x target before taking the median — a single stall
-    # gap (node outage, freeze) must not shift the estimator, and the
-    # median already ignores burst outliers (2026-12-11: mean -> median
-    # after the climb-overshoot stalls; the freeze guard is the backstop).
-    gaps = [b.header.timestamp - a.header.timestamp
-            for a, b in zip(blocks[-(window + 1):], blocks[-window:])]
-    gap_cap = 4 * target_block_time
-    capped = sorted(min(g, gap_cap) for g in gaps)
-    median_gap = capped[len(capped) // 2]
-    actual_time = max(median_gap, 1)
-    expected_time = target_block_time
+    ratio = count / expected_count
 
-    ratio = actual_time / expected_time
-
-    if ratio < 0.50:
-        new_bits = current_bits + 1      # climb slowly — overshoot is the enemy
-    elif ratio > 4.0:
-        new_bits = current_bits - 2      # emergency: >4x slow
-    elif ratio > 2.0:
-        new_bits = current_bits - 1      # blocks too slow
+    if ratio > 1.50:
+        new_bits = current_bits + 1      # rate too fast — climb slowly
+    elif ratio <= 0.25:
+        new_bits = current_bits - 2      # rate collapsed — descend fast
+    elif ratio < 0.50:
+        new_bits = current_bits - 1      # rate too slow
     else:
         new_bits = current_bits          # within band — hold
 

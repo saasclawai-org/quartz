@@ -110,6 +110,23 @@ def timelock_status() -> dict:
     }
 
 
+def _is_coinbase_prev(prev_hash: bytes) -> bool:
+    """True if the input's prev_hash marks a coinbase: legacy (all-zero)
+    or v3 (4-byte big-endian height commit + 28 zero bytes, 2026-12-11).
+
+    Mirrors the validator check in validate_transaction. The legacy-only
+    checks silently skipped every block above height 0 in the balance
+    creditor once coinbase v3 shipped (found 2026-12-11 on the fresh
+    chain: 80+ blocks mined, zero miner balances credited).
+    """
+    if len(prev_hash) != 32:
+        return False
+    if prev_hash == b'\x00' * 32:
+        return True
+    return (prev_hash[4:] == b'\x00' * 28
+            and int.from_bytes(prev_hash[:4], 'big') > 0)
+
+
 def _output_lock_height(tx: Transaction, script_pubkey: bytes,
                         height: int) -> int:
     """Consensus spend-floor for a newly created output (0 = no lock).
@@ -125,7 +142,7 @@ def _output_lock_height(tx: Transaction, script_pubkey: bytes,
         return 0
     if height < _timelock_activation_height:
         return 0  # covenant not yet active at this height
-    if len(tx.inputs) != 1 or tx.inputs[0][0] != b'\x00' * 32:
+    if len(tx.inputs) != 1 or not _is_coinbase_prev(tx.inputs[0][0]):
         return 0  # not a coinbase
     lock = height + COINBASE_MATURITY
     if script_pubkey in _timelock_founder_scripts:
@@ -443,10 +460,17 @@ def validate_transaction(tx: Transaction, utxo_set: UTXOSet,
         if len(tx.outputs) < 1:
             return (False, 0, spends, creates, "coinbase must have at least 1 output")
 
-        # Coinbase input should be null prev_txid
+        # Coinbase input: null prev_txid (legacy) or the v3 BIP34-style
+        # height commit — 4-byte big-endian height + 28 zero bytes (added
+        # 2026-12-11 per external review 01: the legacy form committed only
+        # height & 0xFF and collided TXIDs across heights 256 apart). The
+        # height-match enforcement lives in validate_block (step 2b).
         prev_hash, idx, sig, pubkey = tx.inputs[0]
-        if prev_hash != b'\x00' * 32:
-            return (False, 0, spends, creates, "coinbase prev_hash must be null")
+        is_legacy = prev_hash == b'\x00' * 32
+        is_v3 = prev_hash[4:] == b'\x00' * 28 and int.from_bytes(prev_hash[:4], 'big') > 0
+        if not (is_legacy or is_v3):
+            return (False, 0, spends, creates,
+                    "coinbase prev_hash must be null or commit the block height")
 
         # Output amount is checked at block level (reward + fees)
         # No UTXO validation needed for coinbase
@@ -807,7 +831,8 @@ def undo_block(block: Block, utxo_set: UTXOSet,
         for utxo in reversed(spent_log):
             utxo_set.add(utxo)
 
-    return [tx for tx in block.transactions if tx.inputs and tx.inputs[0][0] != b'\x00' * 32]
+    return [tx for tx in block.transactions
+            if tx.inputs and not _is_coinbase_prev(tx.inputs[0][0])]
 
 
 # ============================================================
@@ -940,7 +965,13 @@ class ConsensusEngine:
         Returns (is_valid, reason, total_fees).
         """
         height = len(self.blocks)
-        expected_diff = self.get_expected_difficulty(height)
+        # Single source of truth: the expected difficulty IS the current
+        # difficulty — the header claims it, the miner mines it, and this
+        # check validates it. The estimator (get_expected_difficulty) is
+        # applied post-accept in accept_block's retarget update. The
+        # divergence between the two was the root cause of the 2026-12-11
+        # 01:24-01:53 PoW-reject loop (mined-vs-claimed mismatch).
+        expected_diff = self.current_difficulty
 
         # Seed the one-time-slot view from storage so slots burned in
         # earlier blocks can never be reused (cross-block WOTS+ rule).
@@ -1266,7 +1297,7 @@ class ConsensusEngine:
         # (sha256 scripts) are still credited by the producing node's dict.
         if block.transactions:
             cb = block.transactions[0]
-            if cb.inputs and cb.inputs[0][0] == b'\x00' * 32:  # coinbase marker
+            if cb.inputs and _is_coinbase_prev(cb.inputs[0][0]):  # coinbase marker (legacy or v3)
                 for amount, script in cb.outputs:
                     if amount <= 0:
                         continue
