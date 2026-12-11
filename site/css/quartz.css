@@ -203,3 +203,4 @@ footer a { color: var(--accent); text-decoration: none; }
 .nlg-note b { color:var(--text); }
 .nlg-updated { font-size:12px; color:var(--muted); margin-top:10px; font-family:var(--mono); }
 .nlg-wrap svg text { font-family: var(--mono), monospace; }
+.nlg-badge { display:inline-block; padding:6px 14px; border:1px solid var(--orange); border-radius:999px; color:var(--orange); font-size:13px; font-weight:700; letter-spacing:0.5px; }
