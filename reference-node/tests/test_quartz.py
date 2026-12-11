@@ -214,3 +214,80 @@ class TestTransaction:
         tx1 = Transaction.coinbase(miner_id, 50 * 10**8, 0)
         tx2 = Transaction.coinbase(miner_id, 50 * 10**8, 0)
         assert tx1.txid == tx2.txid
+
+
+class TestCoinbaseV3:
+    """Coinbase v3 (2026-12-11): full height commit — the TXID-collision fix."""
+    MID = b'\x51\x71\x38\x32\x4d\x76'
+    ADDR = 'Qq82MvBbjUwhQ3BjD7Z9Rs8XGSc1JZmWgi'
+
+    def test_unique_txids_256_apart(self):
+        cbs = [Transaction.coinbase(self.MID, 42_000_000_000, h, payout_addr=self.ADDR)
+               for h in (1000, 1256, 1512, 1768)]
+        assert len({c.txid for c in cbs}) == 4
+
+    def test_height_commit_roundtrip(self):
+        cb = Transaction.coinbase(self.MID, 42_000_000_000, 273815, payout_addr=self.ADDR)
+        assert cb.inputs[0][0][:4] == (273815).to_bytes(4, 'big')
+        assert cb.inputs[0][0][4:] == b'\x00' * 28
+        assert cb.inputs[0][1] == 0
+
+    def test_serialize_roundtrip_stable(self):
+        cb = Transaction.coinbase(self.MID, 42_000_000_000, 273815, payout_addr=self.ADDR)
+        assert hashlib.sha256(cb.serialize()).digest() == cb.txid
+
+
+class TestCoinbaseEnforcement:
+    MID = b'\x51\x71\x38\x32\x4d\x76'
+    ADDR = 'Qq82MvBbjUwhQ3BjD7Z9Rs8XGSc1JZmWgi'
+
+    def _mk_block(self, height, commit_height=None):
+        import time as _time
+        from quartz.consensus import UTXOSet
+        commit = height if commit_height is None else commit_height
+        prev = Block(header=BlockHeader(
+            version=1, prev_block_hash=b'\x11' * 32, merkle_root=b'\x22' * 32,
+            timestamp=int(_time.time()), difficulty_target=1, nonce=0,
+            miner_id=b'\x00' * 6))
+        prev.build_header()
+        cb = Transaction.coinbase(self.MID, 42_000_000_000, commit, payout_addr=self.ADDR)
+        blk = Block(header=BlockHeader(
+            version=1, prev_block_hash=prev.header.hash, merkle_root=b'\x00' * 32,
+            timestamp=int(_time.time()), difficulty_target=1, nonce=0,
+            miner_id=self.MID), transactions=[cb])
+        blk.build_header()
+        while not check_difficulty(blk.header.hash, 1):
+            blk.header.nonce += 1
+        return prev, blk
+
+    def test_validate_rejects_height_commit_mismatch(self):
+        from quartz.consensus import UTXOSet, validate_block
+        prev, blk = self._mk_block(1000, commit_height=999)
+        utxo = UTXOSet()
+        ok, reason, fees = validate_block(blk, 1000, prev, utxo,
+                                          current_difficulty=1, expected_difficulty=1,
+                                          skip_tx_validation=True)
+        assert not ok
+        assert 'coinbase height commit mismatch' in reason
+
+    def test_validate_accepts_matching_commit(self):
+        from quartz.consensus import UTXOSet, validate_block
+        prev, blk = self._mk_block(1000)
+        utxo = UTXOSet()
+        ok, reason, fees = validate_block(blk, 1000, prev, utxo,
+                                          current_difficulty=1, expected_difficulty=1,
+                                          skip_tx_validation=True)
+        assert ok, reason
+
+    def test_validate_rejects_duplicate_outpoint_on_tip_path(self):
+        from quartz.consensus import UTXOSet, validate_block, UTXO
+        prev, blk = self._mk_block(1000)
+        utxo = UTXOSet()
+        utxo._utxos[(blk.transactions[0].txid, 0)] = UTXO(
+            txid=blk.transactions[0].txid, index=0, amount=42_000_000_000,
+            script_pubkey=self.ADDR.encode(), created_height=1000)
+        ok, reason, fees = validate_block(blk, 1000, prev, utxo,
+                                          current_difficulty=1, expected_difficulty=1,
+                                          skip_tx_validation=False)
+        assert not ok
+        assert 'duplicate TXID' in reason

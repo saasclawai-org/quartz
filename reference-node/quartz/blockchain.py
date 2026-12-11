@@ -167,8 +167,14 @@ class Transaction:
         the consensus cap (sum <= subsidy + fees).
         """
         fake_input = (
-            b'\x00' * 32,
-            height & 0xFF,
+            # Coinbase v3 (2026-12-11, per external review 01): the legacy
+            # form committed only height & 0xFF — heights 256 apart collided
+            # into identical TXIDs (98.4% of TXIDs were repeats) and UTXO
+            # outpoints overwrote each other. v3 commits the FULL height in
+            # the prev_hash slot (BIP34-style); legacy coinbases (all-zero
+            # slot) remain valid history — consensus grandfathers them.
+            struct.pack('>I', height) + b'\x00' * 28,
+            0,
             b'\x00' * 64,
             miner_id + b'\x00' * 26,
         )

@@ -387,7 +387,7 @@ class QuartzChain:
             version=1,
             prev_block_hash=prev_block.header.hash,
             timestamp=int(time.time()),
-            difficulty_target=self.consensus.get_expected_difficulty(height),
+            difficulty_target=self.consensus.current_difficulty,
             miner_id=miner_id[:6],
         )
 

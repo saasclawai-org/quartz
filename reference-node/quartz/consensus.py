@@ -622,6 +622,25 @@ def validate_block(block: Block, height: int, prev_block: Optional[Block],
     if not check_difficulty(header_hash, block.header.difficulty_target):
         return (False, "PoW does not meet difficulty target", 0)
 
+    # 2b. Coinbase v3 height commit + duplicate-outpoint guard
+    # (2026-12-11, per external review 01: the legacy coinbase committed
+    # only height & 0xFF — 98.4% of TXIDs were repeats and coinbase
+    # outpoints overwrote each other in the UTXO set. New coinbases commit
+    # the full height in the first input's prev_hash slot; legacy all-zero
+    # coinbases decode to height 0 and are grandfathered. The duplicate
+    # guard runs on the tip path only — fork indexing must stay possible
+    # for same-miner-same-height forks where coinbases legitimately share
+    # a TXID.)
+    if block.transactions:
+        cb = block.transactions[0]
+        if cb.inputs:
+            committed = int.from_bytes(cb.inputs[0][0][:4], 'big')
+            if committed != 0 and committed != height:
+                return (False,
+                        f"coinbase height commit mismatch: {committed} != {height}", 0)
+            if not skip_tx_validation and (cb.txid, 0) in utxo_set._utxos:
+                return (False, "coinbase outpoint already exists (duplicate TXID)", 0)
+
     # 3. Chain linkage
     if prev_block is not None:
         if block.header.prev_block_hash != prev_block.header.hash:
