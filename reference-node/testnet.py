@@ -12,11 +12,13 @@ This is the SEED node for the Quartz testnet. It:
 
 import hashlib
 import json
+import math
 import os
 import signal
 import struct
 import time
 import threading
+import collections
 
 # 2026-08-31: serialize /send — ThreadingHTTPServer lets concurrent payments
 # race on UTXO selection and mint conflicting transactions.
@@ -110,6 +112,61 @@ DATA_DIR = os.path.join(os.path.dirname(__file__), 'testnet-data')
 CHAIN_FILE = os.path.join(DATA_DIR, 'chain.json')
 PENDING_MSGS_FILE = os.path.join(DATA_DIR, 'pending_msgs.json')
 NODES_FILE = os.path.join(DATA_DIR, 'nodes.json')
+ADJ_LOG = os.path.join(DATA_DIR, 'adjustments.jsonl')
+ADJ_EVENTS = collections.deque(maxlen=400)
+
+
+def _log_adj(ev):
+    """Controller decision log (Jaroslav Review 02 rollout step 1): every
+    difficulty-touching decision lands here — JSONL on disk + bounded ring
+    in memory, served at /api/v1/nodes/adjustments."""
+    ev['ts'] = int(time.time())
+    ADJ_EVENTS.append(ev)
+    try:
+        with open(ADJ_LOG, 'a') as f:
+            f.write(json.dumps(ev) + '\n')
+    except Exception:
+        pass
+
+
+def _shadow_work_rate(chain):
+    """Jaroslav Review 02 §03B — work-rate controller, SHADOW mode only
+    (never touches consensus). 20 completed intervals, 600s minimum
+    adjustment interval, 0.75-bit hysteresis, max 1 bit per change.
+    Float math is fine for observation; consensus activation must move
+    to integer/rational comparisons per the report's caveat."""
+    blocks = chain.blocks
+    if len(blocks) < 21:
+        return None
+    hist = blocks[-21:]
+    bits_seq = [b.header.difficulty_target for b in hist]
+    ts_seq = [b.header.timestamp for b in hist]
+    W = sum(2 ** b for b in bits_seq[1:])
+    T = ts_seq[-1] - ts_seq[0]
+    if T <= 0:
+        return None
+    desired = math.log2(30.0 * W / T)
+    bits = bits_seq[-1]
+    last_change_ts = 0
+    for i in range(len(bits_seq) - 1, 0, -1):
+        if bits_seq[i] != bits_seq[i - 1]:
+            last_change_ts = ts_seq[i]
+            break
+    ago = ts_seq[-1] - last_change_ts
+    base = {'bits': bits,
+            'desired_bits_x100': int(round(desired * 100)),
+            'work_rate_h_x100': int(round(W / float(T) * 100)),
+            'last_change_ago_s': max(0, int(ago))}
+    if ago < 600:
+        base.update({'decision': 'hold', 'reason': 'min-interval'})
+        return base
+    if desired > bits + 0.75:
+        base.update({'decision': '+1', 'shadow_bits': min(32, bits + 1)})
+    elif desired < bits - 0.75:
+        base.update({'decision': '-1', 'shadow_bits': max(1, bits - 1)})
+    else:
+        base.update({'decision': 'hold'})
+    return base
 
 
 def _load_node_registry():
@@ -973,10 +1030,15 @@ class QuartzChain:
         # block whenever the live estimator legitimately sat below the floor
         # (the 12-drift window). A genuinely stale file still degrades to
         # the snapshot resync; the retarget manages the restored value.
+        _stored_diff = data.get('current_difficulty')
         if os.environ.get('QUARTZ_PEERS'):
-            self.current_difficulty = int(data.get('current_difficulty') or 13)
+            self.current_difficulty = int(_stored_diff or 13)
+            _log_adj({'source': 'boot-restore', 'height': len(self.blocks) - 1,
+                      'stored_bits': _stored_diff, 'bits': self.current_difficulty})
         else:
             self.current_difficulty = 13
+            _log_adj({'source': 'boot-clamp', 'height': len(self.blocks) - 1,
+                      'stored_bits': _stored_diff, 'bits': self.current_difficulty})
         self.synthetic_utxos = data.get('synthetic_utxos', [])
         # Restore pending (unconfirmed) messages — incl. name registry entries.
         # pending_msgs.json is authoritative (written on every message POST);
@@ -1308,6 +1370,14 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             self.json_response({'nodes': _nodes,
                                 'chain_height': len(self.chain.blocks) - 1})
 
+        elif path == '/api/v1/nodes/adjustments':
+            # Controller decision log (Review 02 rollout step 1). Sources:
+            # retarget | freeze-guard | boot-clamp | boot-restore | shadow
+            # (§03B candidate — observation only, never consensus).
+            # Accepted/rejected totals live at /api/v1/mining/verify-stats.
+            self.json_response({'events': list(ADJ_EVENTS),
+                                'chain_height': len(self.chain.blocks) - 1})
+
         elif path == '/api/v1/blocks/recent':
             self.json_response(self.chain.get_recent_blocks(20))
 
@@ -1391,6 +1461,10 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                         self.chain.consensus.current_difficulty = _new
                         self.chain.current_difficulty = _new
                         self.chain._last_guard_descend = time.time()
+                        _log_adj({'source': 'freeze-guard',
+                                  'height': len(self.chain.blocks) - 1,
+                                  'old_bits': _old, 'new_bits': _new,
+                                  'tip_age_s': int(_tip_age)})
                         print(f"🧊 freeze guard: tip {_tip_age:.0f}s old at "
                               f"difficulty {_old} — descended to {_new}")
             except Exception:
@@ -2005,6 +2079,7 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 # adoption freeze).
                 _block._p1_raw_header = header_bytes
                 _block._p1_nonce = int(nonce)
+                _bits_before = self.chain.consensus.current_difficulty
                 is_valid, reason = self.chain.consensus.accept_block(_block)
                 if not is_valid:
                     print(f"❌ P1 adoption rejected: {reason}")
@@ -2022,6 +2097,24 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 self.chain.mempool = [t for t in self.chain.mempool
                                       if t.txid not in _confirmed]
                 self.chain.save()
+                # Observability (Review 02 rollout step 1+2): log the real
+                # controller decision (bits delta across accept) + the SHADOW
+                # work-rate decision (§03B) side by side. Shadow never
+                # touches consensus.
+                try:
+                    _bits_after = self.chain.consensus.current_difficulty
+                    _new_h = len(self.chain.blocks) - 1
+                    if _bits_before != _bits_after:
+                        _log_adj({'source': 'retarget', 'height': _new_h,
+                                  'old_bits': _bits_before,
+                                  'new_bits': _bits_after})
+                    _sh = _shadow_work_rate(self.chain)
+                    if _sh is not None:
+                        _sh.update({'source': 'shadow', 'height': _new_h,
+                                    'real_bits': _bits_after})
+                        _log_adj(_sh)
+                except Exception:
+                    pass
 
                 self.json_response({
                     "status": "adopted",
