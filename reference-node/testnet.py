@@ -147,17 +147,19 @@ def _shadow_work_rate(chain):
         return None
     desired = math.log2(30.0 * W / T)
     bits = bits_seq[-1]
-    last_change_ts = 0
+    last_change_ts = None
     for i in range(len(bits_seq) - 1, 0, -1):
         if bits_seq[i] != bits_seq[i - 1]:
             last_change_ts = ts_seq[i]
             break
-    ago = ts_seq[-1] - last_change_ts
+    # None = no bits transition inside the observed window → the minimum
+    # interval has effectively passed (≥20 blocks since the last change).
+    ago = None if last_change_ts is None else max(0, int(ts_seq[-1] - last_change_ts))
     base = {'bits': bits,
             'desired_bits_x100': int(round(desired * 100)),
             'work_rate_h_x100': int(round(W / float(T) * 100)),
-            'last_change_ago_s': max(0, int(ago))}
-    if ago < 600:
+            'last_change_ago_s': ago}
+    if ago is not None and ago < 600:
         base.update({'decision': 'hold', 'reason': 'min-interval'})
         return base
     if desired > bits + 0.75:
