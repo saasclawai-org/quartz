@@ -924,7 +924,7 @@ class QuartzChain:
         # fleet's hashpower, no board can ever submit again — and the per-block
         # retarget can't descend without blocks. Clamp to a fleet-reachable
         # level at load; the retarget manages it from there.
-        self.current_difficulty = min(data.get('current_difficulty', TESTNET_DIFFICULTY), 14)
+        self.current_difficulty = min(data.get('current_difficulty', TESTNET_DIFFICULTY), 13)  # floor 14->13: CrystalHash-era production targets ~30s at 13 with the current fleet
         self.synthetic_utxos = data.get('synthetic_utxos', [])
         # Restore pending (unconfirmed) messages — incl. name registry entries.
         # pending_msgs.json is authoritative (written on every message POST);
@@ -1069,11 +1069,23 @@ def _p1_verify_one(chain, job_id, nonce, header_hex, miner_addr):
 
     if len(header_bytes) == 80 and job is not None:
         try:
-            from quartz.crystal_hash import crystal_hash_v2, check_difficulty
-            vh = crystal_hash_v2(header_bytes, int(nonce), device_key=None)
-            if check_difficulty(vh, job['target_bits']):
+            from quartz.crystal_hash import (crystal_hash_firmware,
+                                             check_difficulty, SCRATCHPAD_SIZE)
+            n = int(nonce)
+            # Firmware-exact hash — try both scratchpad sizes (classic
+            # no-PSRAM boards run 16KB LITE, S3/PSRAM boards run 256KB)
+            size_hit = None
+            for sz in (16384, SCRATCHPAD_SIZE):
+                vh = crystal_hash_firmware(header_bytes, n, scratchpad_size=sz)
+                if check_difficulty(vh, job['target_bits']):
+                    size_hit = sz
+                    break
+            if size_hit is not None:
                 stats['pow_pass'] += 1
                 per['pow_pass'] += 1
+                per['hash_size'] = size_hit
+                _sz_key = 'pow_pass_%dk' % (size_hit // 1024)
+                stats[_sz_key] = stats.get(_sz_key, 0) + 1
             else:
                 stats['pow_fail'] += 1
         except Exception:
@@ -1291,10 +1303,10 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     _tip_age = time.time() - self.chain.blocks[-1].header.timestamp
                     _last_d = getattr(self.chain, '_last_guard_descend', 0)
                     if (_tip_age > 10 * TESTNET_BLOCK_TIME
-                            and self.chain.current_difficulty > 14
+                            and self.chain.current_difficulty > 13
                             and time.time() - _last_d > 60):
                         _old = self.chain.current_difficulty
-                        _new = max(14, _old - 2)
+                        _new = max(13, _old - 2)
                         self.chain.consensus.current_difficulty = _new
                         self.chain.current_difficulty = _new
                         self.chain._last_guard_descend = time.time()
@@ -1745,6 +1757,30 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 _vs = getattr(self.chain, '_verify_stats', None)
                 if _vs is not None:
                     _vs['verify_errors'] = _vs.get('verify_errors', 0) + 1
+
+            # P1 stage 2 (2026-12-11): reject stale/unknown/mismatched shares.
+            # Only the FIRST finder per tip-generation gets a block — the
+            # burst-drain dies here. Boards handle rejections natively
+            # (stash/retry/orphan-drop, v071). Server-side building continues
+            # for accepted shares until the P1 adoption flip.
+            header_bytes = bytes.fromhex(header_hex) if header_hex else b''
+            _job = (getattr(self.chain, '_served_jobs', None) or {}).get(job_id)
+            _tip_hash = self.chain.blocks[-1].header.hash
+            _reject = None
+            if len(header_bytes) != 80:
+                _reject = 'missing/short header'
+            elif _job is None:
+                _reject = 'unknown job'
+            elif header_bytes != _job['header_bytes']:
+                _reject = 'header mismatch'
+            elif header_bytes[4:36] != _tip_hash:
+                _reject = 'stale tip'
+            if _reject:
+                _vs = getattr(self.chain, '_verify_stats', None)
+                if _vs is not None:
+                    _vs['rejected'] = _vs.get('rejected', 0) + 1
+                self.json_error(400, f'rejected: {_reject}')
+                return
 
             # Accept the share and mine a real block
             block = self.chain.mine_block(miner_id, f"ESP32-{job_id[:8]}", miner_addr=miner_addr or None)

@@ -232,3 +232,65 @@ def crystal_hash_verify(header_bytes: bytes, nonce: int) -> bytes:
     differs from real ESP32 hardware. Used for structural testing only.
     """
     return crystal_hash_v2(header_bytes, nonce, device_key=None)
+
+
+def crystal_hash_firmware(header_bytes: bytes, nonce: int,
+                          scratchpad_size: int = SCRATCHPAD_SIZE) -> bytes:
+    """CrystalHash v2 — FIRMWARE-EXACT reimplementation (2026-12-11).
+
+    Replicates quartz.c crystal_hash_v2 byte-for-byte for boards WITHOUT
+    the hardware-HMAC peripheral (classic ESP32 builds, HAS_HW_HMAC=0,
+    software SHA-256 fallback in the mixing rounds). The old verification
+    mode (SHA-chain scratchpad, no state_seed, no HMAC) matched nothing —
+    stage-1 pow_fail was 100% until this.
+
+      Phase 1: sha256(header(80) || nonce(8 LE))          [88-byte input]
+      Phase 2: AES-256-CTR scratchpad — key = header[0:32],
+               counter = nonce(8 LE) || header[32:40], counter increments
+               ctr[15] -> ctr[0] (big-endian integer increment)
+      Phase 3: 64 rounds — idx = LE32(state[0:4]) ^ state_seed
+               ^ round*0x9E3779B9 (mod size/32); XOR scratchpad slice;
+               sha256 diffusion; every 8th round (7,15,...,63) XOR
+               sha256(state || round_le)  [software fallback — eFuse-HMAC
+               boards (S3, provisioned) diverge here; P2 attestation closes it]
+      Phase 4: sha256(state || sha256(header || nonce))
+
+    scratchpad_size: 256KB on PSRAM boards (S3), 16KB LITE on classic
+    boards without PSRAM — try both when the board class is unknown.
+    """
+    if len(header_bytes) != 80:
+        raise ValueError(f"Header must be 80 bytes, got {len(header_bytes)}")
+    nonce_bytes = struct.pack('<Q', nonce & 0xFFFFFFFFFFFFFFFF)
+
+    # Phase 1: INIT
+    state = bytearray(hashlib.sha256(header_bytes + nonce_bytes).digest())
+
+    # Phase 2: SCRATCHPAD — AES-256-CTR, key = header[0:32],
+    # counter = nonce(8 LE) || header[32:40]; the firmware increments
+    # ctr[15] first with carry toward ctr[0] == big-endian +1 per block
+    from Crypto.Cipher import AES
+    from Crypto.Util import Counter as _Ctr
+    key = bytes(header_bytes[0:32])
+    ctr_bytes = bytes(nonce_bytes[0:8]) + bytes(header_bytes[32:40])
+    ctr_obj = _Ctr.new(128, initial_value=int.from_bytes(ctr_bytes, 'big'))
+    cipher = AES.new(key, AES.MODE_CTR, counter=ctr_obj)
+    scratchpad = cipher.encrypt(bytes(scratchpad_size))
+
+    # Phase 3: MIXING — 64 rounds, state_seed from the nonce halves
+    state_seed = (nonce & 0xFFFFFFFF) ^ ((nonce >> 32) & 0xFFFFFFFF)
+    n_slices = scratchpad_size // 32
+    for round_num in range(MIXING_ROUNDS):
+        idx = struct.unpack('<I', bytes(state[:4]))[0]
+        idx = (idx ^ state_seed ^ ((round_num * 0x9E3779B9) & 0xFFFFFFFF)) & 0xFFFFFFFF
+        idx %= n_slices
+        sl = scratchpad[idx * 32: idx * 32 + 32]
+        state = bytearray(a ^ b for a, b in zip(state, sl))
+        state = bytearray(hashlib.sha256(bytes(state)).digest())
+        if round_num % HMAC_INTERVAL == (HMAC_INTERVAL - 1):
+            # Software fallback (classic boards): sha256(state || round_le)
+            fb = hashlib.sha256(bytes(state) + struct.pack('<I', round_num)).digest()
+            state = bytearray(a ^ b for a, b in zip(state, fb))
+
+    # Phase 4: FINALIZE
+    final_input = bytes(state) + hashlib.sha256(header_bytes + nonce_bytes).digest()
+    return hashlib.sha256(final_input).digest()
