@@ -14,6 +14,15 @@ echo "== Quartz node install =="
 command -v python3 >/dev/null || { echo "python3 not found"; exit 1; }
 python3 --version
 
+# 1b. Refresh apt lists — the pycryptodome/PyNaCl installs below fail
+#     silently on stale lists (found on the real Pi 2026-12-11: installer
+#     completed but pycryptodome never landed → sync degraded to
+#     snapshot-fallback until the dep was installed by hand).
+if command -v apt-get >/dev/null; then
+  apt-get update -qq >/dev/null 2>&1 \
+    || echo "⚠️  apt-get update failed — package installs below may fail."
+fi
+
 # 2. Optional: full wallet/signing support (PyNaCl). The standby node
 #    boots and syncs fine WITHOUT it (watch-only) — this is best-effort.
 if python3 -c "import nacl" 2>/dev/null; then
