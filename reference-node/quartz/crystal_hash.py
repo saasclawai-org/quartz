@@ -235,7 +235,8 @@ def crystal_hash_verify(header_bytes: bytes, nonce: int) -> bytes:
 
 
 def crystal_hash_firmware(header_bytes: bytes, nonce: int,
-                          scratchpad_size: int = SCRATCHPAD_SIZE) -> bytes:
+                          scratchpad_size: int = SCRATCHPAD_SIZE,
+                          software_hmac_fallback: bool = True) -> bytes:
     """CrystalHash v2 — FIRMWARE-EXACT reimplementation (2026-12-11).
 
     Replicates quartz.c crystal_hash_v2 byte-for-byte for boards WITHOUT
@@ -287,9 +288,15 @@ def crystal_hash_firmware(header_bytes: bytes, nonce: int,
         state = bytearray(a ^ b for a, b in zip(state, sl))
         state = bytearray(hashlib.sha256(bytes(state)).digest())
         if round_num % HMAC_INTERVAL == (HMAC_INTERVAL - 1):
-            # Software fallback (classic boards): sha256(state || round_le)
-            fb = hashlib.sha256(bytes(state) + struct.pack('<I', round_num)).digest()
-            state = bytearray(a ^ b for a, b in zip(state, fb))
+            # Software fallback (classic boards, HAS_HW_HMAC=0):
+            #   sha256(state || round_le) XOR'd in.
+            # use_efuse boards WITHOUT a provisioned eFuse key: esp_hmac
+            # fails -> NO injection at all (software_hmac_fallback=False
+            # replicates that path). S3 boards WITH a provisioned key use
+            # the eFuse HMAC — unreproducible server-side (P2 closes it).
+            if software_hmac_fallback:
+                fb = hashlib.sha256(bytes(state) + struct.pack('<I', round_num)).digest()
+                state = bytearray(a ^ b for a, b in zip(state, fb))
 
     # Phase 4: FINALIZE
     final_input = bytes(state) + hashlib.sha256(header_bytes + nonce_bytes).digest()

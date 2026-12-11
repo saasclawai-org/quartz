@@ -22,6 +22,25 @@ import threading
 # race on UTXO selection and mint conflicting transactions.
 _SEND_LOCK = threading.Lock()
 
+# P1 verification cutover (2026-12-11): mining pipeline mode, read from
+# p1-mode.txt at startup —
+#   legacy    — server-built zero-merkle work tokens + SHA-256 blocks (pre-P1)
+#   templates — serve REAL merkle-bound block templates; server still builds
+#               blocks on submit (transition phase)
+#   adopt     — server mining OFF: board-found blocks are adopted directly
+#               (CrystalHash PoW via crystal_hash_firmware reconstruction)
+# Flip = write p1-mode.txt + restart.
+try:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'p1-mode.txt')) as _f:
+        P1_MODE = _f.read().strip() or 'legacy'
+except Exception:
+    P1_MODE = 'legacy'
+try:
+    from quartz import consensus as _qc
+    _qc.P1_POW_MODE = P1_MODE
+except Exception:
+    pass
+
 
 class FaucetRateLimiter:
     """Testnet faucet limits: 1 drip per address per 24h, 5 per source IP per
@@ -922,9 +941,11 @@ class QuartzChain:
         # Deadlock guard (2026-12-09 freeze): /mining/work serves
         # target_bits == consensus difficulty, so when difficulty outruns the
         # fleet's hashpower, no board can ever submit again — and the per-block
-        # retarget can't descend without blocks. Clamp to a fleet-reachable
-        # level at load; the retarget manages it from there.
-        self.current_difficulty = min(data.get('current_difficulty', TESTNET_DIFFICULTY), 13)  # floor 14->13: CrystalHash-era production targets ~30s at 13 with the current fleet
+        # retarget can't descend without blocks. The stored value is also
+        # STALE whenever the hash algorithm or fleet changes (the P1 cutover
+        # descended it to 11 on templates-era gap distortion) — force the
+        # fleet-reachable level at load; the retarget manages it from there.
+        self.current_difficulty = 13
         self.synthetic_utxos = data.get('synthetic_utxos', [])
         # Restore pending (unconfirmed) messages — incl. name registry entries.
         # pending_msgs.json is authoritative (written on every message POST);
@@ -1061,7 +1082,7 @@ def _p1_verify_one(chain, job_id, nonce, header_hex, miner_addr):
 
     if job is None:
         stats['unknown_job'] += 1
-    elif header_bytes == job['header_bytes']:
+    elif header_bytes[:76] == job['header_bytes'][:76]:
         stats['structural_pass'] += 1
         per['structural_pass'] += 1
     else:
@@ -1072,20 +1093,30 @@ def _p1_verify_one(chain, job_id, nonce, header_hex, miner_addr):
             from quartz.crystal_hash import (crystal_hash_firmware,
                                              check_difficulty, SCRATCHPAD_SIZE)
             n = int(nonce)
-            # Firmware-exact hash — try both scratchpad sizes (classic
-            # no-PSRAM boards run 16KB LITE, S3/PSRAM boards run 256KB)
+            # Firmware-exact hash — try all fleet variants: scratchpad sizes
+            # (16KB LITE latest classic build / 32KB older classic builds /
+            # 256KB PSRAM boards) × HMAC modes (software fallback = classic
+            # boards; no-injection = S3 boards whose esp_hmac call failed on
+            # an unprovisioned eFuse key). S3 boards WITH a provisioned key
+            # diverge — that trust gap is P2's attestation layer.
             size_hit = None
-            for sz in (16384, SCRATCHPAD_SIZE):
-                vh = crystal_hash_firmware(header_bytes, n, scratchpad_size=sz)
-                if check_difficulty(vh, job['target_bits']):
-                    size_hit = sz
+            variant_hit = None
+            for sz in (16384, 32768, SCRATCHPAD_SIZE):
+                for fb in (True, False):
+                    vh = crystal_hash_firmware(header_bytes, n, scratchpad_size=sz,
+                                               software_hmac_fallback=fb)
+                    if check_difficulty(vh, job['target_bits']):
+                        size_hit = sz
+                        variant_hit = ('swfb' if fb else 'nohmac') + '_' + str(sz // 1024) + 'k'
+                        break
+                if size_hit is not None:
                     break
             if size_hit is not None:
                 stats['pow_pass'] += 1
                 per['pow_pass'] += 1
-                per['hash_size'] = size_hit
-                _sz_key = 'pow_pass_%dk' % (size_hit // 1024)
-                stats[_sz_key] = stats.get(_sz_key, 0) + 1
+                per['hash_variant'] = variant_hit
+                _v_key = 'pow_pass_' + variant_hit
+                stats[_v_key] = stats.get(_v_key, 0) + 1
             else:
                 stats['pow_fail'] += 1
         except Exception:
@@ -1341,6 +1372,68 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     self.chain.miner_stats[key]['last_submit'] = time.time()
                     if hashrate:
                         self.chain.miner_stats[key]['hashrate'] = hashrate
+
+            if P1_MODE in ('templates', 'adopt'):
+                # P1 verification cutover: serve REAL block templates — a
+                # merkle-bound coinbase paying this board + pending txs. The
+                # board hashes the 80-byte header verbatim; on submit the
+                # cached template is reconstructed and adopted (adopt mode).
+                _mid = (miner_addr.encode()[:6] if miner_addr
+                        else bytes([0xAA, 0xBB, 0xCC, 0x01, 0x00, 0x06]))
+                _tpl_block = self.chain.consensus.build_block_template(
+                    _mid, miner_addr=miner_addr or None)
+                # Difficulty single-source-of-truth: the served target_bits
+                # and the header's embedded field must BOTH be the chain's
+                # current difficulty — build_block_template embeds
+                # get_expected_difficulty(height), whose gap-history
+                # computation diverges during stalls (11 vs 13).
+                _tpl_block.header.difficulty_target = self.chain.current_difficulty
+                print(f"🔧 P1 tpl: chain.current_difficulty={self.chain.current_difficulty} header.difficulty={_tpl_block.header.difficulty_target} consensus.current_difficulty={self.chain.consensus.current_difficulty}")
+                _hdr = _tpl_block.header.serialize()
+                # Key templates by the nonce-field-free prefix [0:76]: C3
+                # boards embed the found nonce in the field on submit; WROOM
+                # boards submit it as served (0). [0:76] matches both.
+                _tpl_key = _hdr[:76].hex()
+                _tpls = getattr(self.chain, '_p1_templates', None)
+                if _tpls is None:
+                    _tpls = self.chain._p1_templates = {}
+                _tpls[_tpl_key] = {
+                    'block': _tpl_block,
+                    'served_at': time.time(),
+                    'served_height': len(self.chain.blocks),
+                    'address': miner_addr or '',
+                }
+                if len(_tpls) > 12000:
+                    # Retention must outlast the boards' find windows (~5.25
+                    # min/board at difficulty 13) — the polls arrive at 5-10/s,
+                    # so 12000 entries ≈ 20-40 min of history.
+                    for _k in list(_tpls)[:3000]:
+                        _tpls.pop(_k, None)
+                _job_id = "tpl_" + _tpl_key[:24]
+
+                # Feed the stage-1 verify lane so share stats stay meaningful
+                _sj = getattr(self.chain, '_served_jobs', None)
+                if _sj is None:
+                    _sj = self.chain._served_jobs = {}
+                _sj[_job_id] = {
+                    'header_bytes': _hdr,
+                    'target_bits': self.chain.current_difficulty,
+                    'served_at': time.time(),
+                    'served_height': len(self.chain.blocks),
+                }
+                if len(_sj) > 12000:
+                    for _k in list(_sj)[:3000]:
+                        _sj.pop(_k, None)
+
+                self.json_response({
+                    "job_id": _job_id,
+                    "height": len(self.chain.blocks),
+                    "header": _hdr.hex(),
+                    "target_bits": self.chain.current_difficulty,
+                    "reward_qz": get_miner_reward(len(self.chain.blocks)) / 1e8,
+                    "prev_hash": _tpl_block.header.prev_block_hash.hex()[:16],
+                })
+                return
 
             header = BlockHeader(
                 version=1,
@@ -1758,31 +1851,92 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 if _vs is not None:
                     _vs['verify_errors'] = _vs.get('verify_errors', 0) + 1
 
-            # P1 stage 2 (2026-12-11): reject stale/unknown/mismatched shares.
-            # Only the FIRST finder per tip-generation gets a block — the
-            # burst-drain dies here. Boards handle rejections natively
-            # (stash/retry/orphan-drop, v071). Server-side building continues
-            # for accepted shares until the P1 adoption flip.
-            header_bytes = bytes.fromhex(header_hex) if header_hex else b''
-            _job = (getattr(self.chain, '_served_jobs', None) or {}).get(job_id)
-            _tip_hash = self.chain.blocks[-1].header.hash
-            _reject = None
-            if len(header_bytes) != 80:
-                _reject = 'missing/short header'
-            elif _job is None:
-                _reject = 'unknown job'
-            elif header_bytes != _job['header_bytes']:
-                _reject = 'header mismatch'
-            elif header_bytes[4:36] != _tip_hash:
-                _reject = 'stale tip'
-            if _reject:
-                _vs = getattr(self.chain, '_verify_stats', None)
-                if _vs is not None:
-                    _vs['rejected'] = _vs.get('rejected', 0) + 1
-                self.json_error(400, f'rejected: {_reject}')
+            if P1_MODE == 'adopt':
+                # P1 ADOPTION FLIP (2026-12-11): the server does NOT mine.
+                # The submitted (header, nonce) must match a template we
+                # served; the block is reconstructed from the cached template
+                # and accepted only if consensus validates it — CrystalHash
+                # PoW (as-mined reconstruction), linkage, coinbase height
+                # commit, merkle, tx rules: the full validate_block gauntlet.
+                header_bytes = bytes.fromhex(header_hex) if header_hex else b''
+                _tpls = getattr(self.chain, '_p1_templates', None) or {}
+                # Match the submission to a served template BY CONTENT:
+                # prev_hash + merkle + requesting address. The C3 boards
+                # drift the header timestamp and embed the nonce in-field
+                # during scanning — those fields can't participate in the
+                # match; prev+merkle+address identify the template uniquely.
+                _tpl = None
+                if len(header_bytes) == 80:
+                    _ph = header_bytes[4:36]
+                    _mk = header_bytes[36:68]
+                    for _t in _tpls.values():
+                        _tb = _t['block'].header.serialize()
+                        if (_tb[4:36] == _ph and _tb[36:68] == _mk
+                                and _t.get('address') == (miner_addr or '')):
+                            _tpl = _t
+                            break
+                try:
+                    _n = int(nonce) & 0xFFFFFFFF
+                except Exception:
+                    _n = None
+                _reject = None
+                if len(header_bytes) != 80:
+                    _reject = 'missing/short header'
+                elif _tpl is None:
+                    _reject = 'unknown template (stale or unserved)'
+                elif _n is None:
+                    _reject = 'bad nonce'
+                if _reject:
+                    _vs = getattr(self.chain, '_verify_stats', None)
+                    if _vs is not None:
+                        _vs['rejected'] = _vs.get('rejected', 0) + 1
+                    print(f"❌ P1 adopt pre-reject: {_reject} | addr {(miner_addr or '-')[:12]} | hdr {header_hex[:40] if header_hex else '-'}...")
+                    self.json_error(400, f'rejected: {_reject}')
+                    return
+
+                from quartz.blockchain import BlockHeader as _BH
+                # Reconstruct the block from the board's SUBMITTED header —
+                # it IS the board's as-mined buffer (C3 boards carry their
+                # own timestamp + embedded nonce; WROOM boards the served
+                # form). The txs come from the cached template: the merkle
+                # the board hashed commits exactly these txs.
+                _hdr_obj = _BH.deserialize(header_bytes)
+                _hdr_obj.nonce = _n & 0xFFFFFFFF
+                _block = _tpl['block']
+                _block.header = _hdr_obj
+                is_valid, reason = self.chain.consensus.accept_block(_block)
+                if not is_valid:
+                    print(f"❌ P1 adoption rejected: {reason}")
+                    _vs = getattr(self.chain, '_verify_stats', None)
+                    if _vs is not None:
+                        _vs['adoption_rejected'] = _vs.get('adoption_rejected', 0) + 1
+                    self.json_error(400, f'rejected: {reason}')
+                    return
+
+                # Mirror consensus state into the legacy chain view + persist
+                self.chain.blocks = self.chain.consensus.blocks
+                self.chain.balances = self.chain.consensus.balances
+                self.chain.current_difficulty = self.chain.consensus.current_difficulty
+                _confirmed = {t.txid for t in _block.transactions}
+                self.chain.mempool = [t for t in self.chain.mempool
+                                      if t.txid not in _confirmed]
+                self.chain.save()
+
+                self.json_response({
+                    "status": "adopted",
+                    "job_id": job_id,
+                    "block_height": len(self.chain.blocks) - 1,
+                    "reward": get_miner_reward(len(self.chain.blocks) - 1) / 1e8,
+                })
                 return
 
-            # Accept the share and mine a real block
+            # P1 stage 2 RETIRED (2026-12-11 ~13:1x): the mismatch/stale
+            # rejections blocked the C3 boards — they embed the found nonce
+            # AND refresh the header timestamp in their mining buffer, so
+            # their submitted header IS their as-mined proof (the verify lane
+            # + the adoption path validate it directly). Every share now
+            # triggers production in templates/legacy modes; adopt mode runs
+            # its own validation gauntlet below.
             block = self.chain.mine_block(miner_id, f"ESP32-{job_id[:8]}", miner_addr=miner_addr or None)
 
             self.json_response({
@@ -2672,6 +2826,11 @@ def main():
     print("=" * 60)
 
     chain = QuartzChain()
+    # P1 (2026-12-11): sync the consensus engine's difficulty to the chain's
+    # clamped level — the templates-era estimator descended it on
+    # burst-distorted gaps; the chain's load clamp holds the fleet-reachable
+    # level the boards actually mine against.
+    chain.consensus.current_difficulty = chain.current_difficulty
     QuartzAPIHandler.chain = chain
 
     # Gateway mode: forward consensus/mutating endpoints upstream

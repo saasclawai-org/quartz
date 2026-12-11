@@ -23,7 +23,15 @@ from .blockchain import (
     retarget_difficulty_bits, verify_checkpoint,
     split_block_reward,
 )
-from .crystal_hash import crystal_hash_verify, check_difficulty, bits_to_target
+from .crystal_hash import (crystal_hash_verify, crystal_hash_firmware,
+                           check_difficulty, bits_to_target, SCRATCHPAD_SIZE)
+
+# P1 verification cutover (2026-12-11): PoW mode — 'legacy' = the header hash
+# is sha256(serialize(header)) (server-mined simulation blocks); 'adopt' =
+# CrystalHash via crystal_hash_firmware over the as-mined input (the header
+# serialized with its nonce field zeroed + the nonce appended as 8 LE bytes —
+# exactly what the ESP32 boards hash). Set by testnet.py at startup.
+P1_POW_MODE = 'legacy'
 from .crypto import validate_address, public_key_to_address
 from .quantum_crypto import (
     MERKLE_AUTH_SIZE,
@@ -643,6 +651,29 @@ def validate_block(block: Block, height: int, prev_block: Optional[Block],
     # 2026-12-10 (it used to decode Bitcoin compact bits; that mismatch was
     # the Dec 2026 external audit's difficulty-encoding trap).
     header_hash = block.header.hash
+    print(f"🔍 P1 val: mode={P1_POW_MODE} height={height} claimed={block.header.difficulty_target}")
+    if P1_POW_MODE == 'adopt':
+        # CrystalHash PoW over the as-mined input, across the fleet's
+        # firmware variants (scratchpad sizes × HMAC modes — the SAME
+        # matrix the stage-1 verify lane uses; the consensus check with
+        # default args matched no fleet board). The stored header IS the
+        # board's as-mined buffer (it submits it verbatim); exactly one
+        # variant reproduces the board's target-meeting hash.
+        _ser = block.header.serialize()
+        header_hash = None
+        for _sz in (16384, 32768, SCRATCHPAD_SIZE):
+            for _fb in (True, False):
+                _vh = crystal_hash_firmware(_ser, block.header.nonce,
+                                            scratchpad_size=_sz,
+                                            software_hmac_fallback=_fb)
+                if check_difficulty(_vh, block.header.difficulty_target):
+                    header_hash = _vh
+                    break
+            if header_hash is not None:
+                break
+        if header_hash is None:
+            print(f"🔍 P1 PoW diag: hdr {_ser.hex()} nonce {block.header.nonce} target {block.header.difficulty_target}")
+            return (False, "PoW does not meet difficulty target", 0)
     if not check_difficulty(header_hash, block.header.difficulty_target):
         return (False, "PoW does not meet difficulty target", 0)
 
