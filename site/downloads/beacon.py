@@ -2,14 +2,16 @@
 """Quartz node beacon — anonymous self-registration for the public network
 graph at https://quartzchain.net/network.html
 
-Registers {node_id, role, height} via GET query params (2026-12-11:
+Registers {node_id, role, height, miners} via GET query params (2026-12-11:
 Cloudflare blocks POSTs from some egress IPs — the GET path rides the same
 transport as the node's sync traffic). Cron it every 2 min (root if
 /opt/quartz-node is root-owned):
 
     */2 * * * * python3 /opt/quartz-node/beacon.py >/dev/null 2>&1
 
-node_id: a random 32-hex tag generated once per node (no identity)."""
+node_id: a random 32-hex tag generated once per node (no identity).
+miners:  the node's active miner fleet (truncated addresses + hashrate),
+         so the graph can draw which miners are served by which node."""
 import json, os, sys, urllib.request
 from urllib.parse import urlencode
 
@@ -34,7 +36,17 @@ try:
 except Exception:
     height = 0
 
-qs = urlencode({'node_id': node_id, 'role': ROLE, 'height': height})
+# Active miners served by THIS node (boards submitting through it) —
+# truncated addresses + hashrate, comma-separated for the query string.
+try:
+    act = json.load(urllib.request.urlopen('http://localhost:21100/api/v1/miners/active', timeout=10))
+    ml = act.get('miners', []) if isinstance(act, dict) else []
+    miners = ','.join((m.get('address', '')[:10] + ':' + str(m.get('hashrate', 0)))
+                      for m in ml if m.get('address'))
+except Exception:
+    miners = ''
+
+qs = urlencode({'node_id': node_id, 'role': ROLE, 'height': height, 'miners': miners})
 req = urllib.request.Request(SEED + '?' + qs)
 try:
     print(urllib.request.urlopen(req, timeout=10).read().decode())

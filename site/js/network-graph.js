@@ -43,17 +43,32 @@ function draw(info, miners, reg){
   if(!svg) return;
   var parts = [];
   var N = Math.max(miners.length, 1);
+  var RN = Math.max(reg.length, 1);
+  // registered node positions (deterministic ring) + served-miner map:
+  // nodes report their miner fleet in the beacon (addr prefixes), so the
+  // graph draws which miners hang off which node. Unclaimed miners draw
+  // as seed leaves (direct-to-seed mining).
+  var regPos = [];
+  var servedBy = {};
+  reg.forEach(function(n,i){
+    var a = (-90 + i*(360/RN)) * Math.PI/180;
+    regPos.push({x: SEED.x + 150*Math.cos(a), y: SEED.y + 150*Math.sin(a)});
+    (n.miners || []).forEach(function(mm){ servedBy[mm.addr] = i; });
+  });
   // edges first (nodes drawn on top)
-  parts.push('<line x1="'+SEED.x+'" y1="'+SEED.y+'" x2="'+GW.x+'" y2="'+GW.y+'" stroke="#2a2a3e" stroke-width="2"/>');
+  if(!freshGw){
+    parts.push('<line x1="'+SEED.x+'" y1="'+SEED.y+'" x2="'+GW.x+'" y2="'+GW.y+'" stroke="#2a2a3e" stroke-width="2"/>');
+  }
   miners.forEach(function(m,i){
     var a = (-90 + i*(360/N)) * Math.PI/180;
     var x = SEED.x + 255*Math.cos(a), y = SEED.y + 255*Math.sin(a);
-    parts.push('<line x1="'+SEED.x+'" y1="'+SEED.y+'" x2="'+x+'" y2="'+y+'" stroke="#2a2a3e" stroke-width="1.2" opacity="0.7"/>');
+    var si = servedBy[(m.address||'').slice(0,10)];
+    var sx = (si !== undefined) ? regPos[si].x : SEED.x;
+    var sy = (si !== undefined) ? regPos[si].y : SEED.y;
+    parts.push('<line x1="'+sx+'" y1="'+sy+'" x2="'+x+'" y2="'+y+'" stroke="#2a2a3e" stroke-width="1.2" opacity="0.7"/>');
   });
   reg.forEach(function(n,i){
-    var a = (-90 + i*(360/Math.max(reg.length,1))) * Math.PI/180;
-    var x = SEED.x + 150*Math.cos(a), y = SEED.y + 150*Math.sin(a);
-    parts.push('<line x1="'+SEED.x+'" y1="'+SEED.y+'" x2="'+x+'" y2="'+y+'" stroke="#2a2a3e" stroke-width="1.6"/>');
+    parts.push('<line x1="'+SEED.x+'" y1="'+SEED.y+'" x2="'+regPos[i].x+'" y2="'+regPos[i].y+'" stroke="#2a2a3e" stroke-width="1.6"/>');
   });
   // miners — each a drifting group (circle + labels move together)
   miners.forEach(function(m,i){

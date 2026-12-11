@@ -1366,6 +1366,7 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     'node_id': _nid,
                     'role': _e.get('role'),
                     'height': _e.get('height'),
+                    'miners': _e.get('miners', []),
                     'last_seen_ago_s': max(0, int(_now - _e.get('last_seen', 0))),
                 })
             _nodes.sort(key=lambda n: n['last_seen_ago_s'])
@@ -1393,6 +1394,13 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 _h = max(0, min(10**9, int(qs.get('height', ['0'])[0])))
             except Exception:
                 _h = 0
+            _miners_raw = str(qs.get('miners', [''])[0])[:2000]
+            _miners = []
+            for _pair in _miners_raw.split(','):
+                if ':' in _pair:
+                    _a, _r = _pair.split(':', 1)
+                    if _a:
+                        _miners.append({'addr': _a, 'hashrate': _r})
             _hexok = len(_nid) >= 8 and all(c in '0123456789abcdef' for c in _nid)
             if not _hexok or _role not in ('gateway', 'standby', 'seed'):
                 self.json_error(400, 'node_id must be 8-32 hex chars; role gateway|standby|seed')
@@ -1412,7 +1420,8 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 return
             _rate[_client] = _now
             _entry = _reg.get(_nid, {'first_seen': _now})
-            _entry.update({'role': _role, 'height': _h, 'last_seen': _now})
+            _entry.update({'role': _role, 'height': _h, 'last_seen': _now,
+                           'miners': _miners})
             _reg[_nid] = _entry
             for _k in [k for k, v in _reg.items() if _now - v.get('last_seen', 0) > 3600]:
                 _reg.pop(_k)
@@ -1977,6 +1986,13 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 _h = max(0, min(10**9, int(body.get('height', 0))))
             except Exception:
                 _h = 0
+            _miners_raw = str(body.get('miners', ''))[:2000]
+            _miners = []
+            for _pair in _miners_raw.split(','):
+                if ':' in _pair:
+                    _a, _r = _pair.split(':', 1)
+                    if _a:
+                        _miners.append({'addr': _a, 'hashrate': _r})
             _hexok = len(_nid) >= 8 and all(c in '0123456789abcdef' for c in _nid)
             if not _hexok or _role not in ('gateway', 'standby', 'seed'):
                 self.json_error(400, 'node_id must be 8-32 hex chars; role gateway|standby|seed')
@@ -1996,7 +2012,8 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 return
             _rate[_client] = _now
             _entry = _reg.get(_nid, {'first_seen': _now})
-            _entry.update({'role': _role, 'height': _h, 'last_seen': _now})
+            _entry.update({'role': _role, 'height': _h, 'last_seen': _now,
+                           'miners': _miners})
             _reg[_nid] = _entry
             for _k in [k for k, v in _reg.items() if _now - v.get('last_seen', 0) > 3600]:
                 _reg.pop(_k)
