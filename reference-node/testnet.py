@@ -84,7 +84,7 @@ from quartz.consensus import (
 # Override difficulty for fast testnet blocks (real network uses 20)
 import quartz.blockchain as _bc
 _bc.DIFFICULTY_BITS = 12
-TESTNET_DIFFICULTY = 12
+TESTNET_DIFFICULTY = 16
 TESTNET_BLOCK_TIME = 30  # 30 second blocks for fast testing
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), 'testnet-data')
@@ -337,7 +337,11 @@ class QuartzChain:
         # pre-allocation). With no dev wallet the genesis block carries NO
         # coinbase: supply starts at 0 and equals height × reward exactly.
         if self.dev_wallet:
-            coinbase = Transaction.coinbase(b'\x00' * 6, INITIAL_GENESIS_REWARD, 0)
+            # v3: pay the dev/faucet wallet DIRECTLY (payout_addr) — the
+            # legacy sha256(miner_id) script was unspendable by any wallet.
+            coinbase = Transaction.coinbase(
+                b'\x00' * 6, INITIAL_GENESIS_REWARD, 0,
+                payout_addr=self.dev_wallet['address'])
             genesis.transactions = [coinbase]
         genesis.build_header()
 
@@ -353,6 +357,17 @@ class QuartzChain:
                 print(f"  ...tried {genesis.header.nonce} nonces")
 
         self.blocks.append(genesis)
+
+        # Credit the genesis coinbase (faucet pre-allocation) to the balances
+        # dict — the consensus engine's UTXO rebuild (post-init) picks the
+        # genesis coinbase up from the block list. (The first attempt here
+        # referenced self.consensus before it existed — crash-loop, fixed.)
+        if genesis.transactions:
+            gcb = genesis.transactions[0]
+            for gamt, gscript in gcb.outputs:
+                gaddr = gscript.decode('utf-8', errors='ignore')
+                self.balances[gaddr] = self.balances.get(gaddr, 0) + gamt
+
         print(f"✅ Genesis block mined!")
         print(f"   Hash: {genesis.header.hash.hex()[:32]}...")
         print(f"   Nonce: {genesis.header.nonce}")
@@ -1786,39 +1801,11 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 sender_utxos = [u for u in sender_utxos
                                 if not u.lock_until or u.lock_until <= _tip + 1]
 
-                # Testnet convenience: legacy balances (pre-consensus) have no
-                # UTXOs behind them. Auto-mint one so old balances stay spendable.
+                # Legacy-balance mint path REMOVED 2026-12-11 (testnet reset):
+                # the fresh ledger is consensus-committed data only —
+                # balances and UTXOs derive from blocks, no off-chain minting.
+                # A send with insufficient real UTXOs is rejected below.
                 available = sum(u.amount for u in sender_utxos)
-                # Legacy auto-mint is disabled under the covenant (it
-                # would mint lock-free coins from the balance dict);
-                # mainnet has no legacy balances anyway.
-                if (available < amount_sats and sender_balance >= amount_sats
-                        and not timelock_enabled()):
-                    mint_amt = sender_balance - available
-                    mint_tx = Transaction(
-                        version=1,
-                        inputs=[(b'\x00' * 32, 2, b'\x00' * 64, b'\x00' * 32)],
-                        outputs=[(mint_amt, from_addr.encode())],
-                        data=b'legacy-balance-mint',
-                    )
-                    utxo_set.add(UTXO(
-                        txid=mint_tx.txid, index=0, amount=mint_amt,
-                        script_pubkey=from_addr.encode(),
-                        created_height=len(self.chain.blocks) - 1,
-                    ))
-                    if not hasattr(self.chain, 'synthetic_utxos'):
-                        self.chain.synthetic_utxos = []
-                    self.chain.synthetic_utxos.append({
-                        'txid': mint_tx.txid.hex(), 'index': 0,
-                        'amount': mint_amt, 'script': from_addr.encode().hex(),
-                        'created_height': len(self.chain.blocks) - 1,
-                    })
-                    sender_utxos = sorted(
-                        utxo_set.get_utxos_for(from_addr.encode()),
-                        key=lambda u: u.amount,
-                    )
-                    available = sum(u.amount for u in sender_utxos)
-                    print(f"🪙 Minted legacy-balance UTXO for {from_addr[:12]}…: {mint_amt / 1e8} QZ")
 
                 # v2026-09-02 fee fix: a UTXO exactly equal to the price
                 # (e.g. change from a prior 1 QZ payment) left change<=0,
