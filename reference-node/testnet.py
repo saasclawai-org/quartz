@@ -1904,6 +1904,17 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 _hdr_obj.nonce = _n & 0xFFFFFFFF
                 _block = _tpl['block']
                 _block.header = _hdr_obj
+                # PoW must verify over the board's EXACT as-mined input:
+                # the submitted bytes VERBATIM + the submitted nonce
+                # appended (same reconstruction as the stage-1 verify lane).
+                # Re-serializing embeds the nonce into the header's nonce
+                # field — boards whose mining buffer leaves that field at 0
+                # (classic builds append the nonce without embedding it)
+                # hashed a different 88-byte input, so the re-serialized
+                # form never reproduced their proof (the 13:30-15:10
+                # adoption freeze).
+                _block._p1_raw_header = header_bytes
+                _block._p1_nonce = int(nonce)
                 is_valid, reason = self.chain.consensus.accept_block(_block)
                 if not is_valid:
                     print(f"❌ P1 adoption rejected: {reason}")

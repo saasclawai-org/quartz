@@ -659,11 +659,20 @@ def validate_block(block: Block, height: int, prev_block: Optional[Block],
         # default args matched no fleet board). The stored header IS the
         # board's as-mined buffer (it submits it verbatim); exactly one
         # variant reproduces the board's target-meeting hash.
-        _ser = block.header.serialize()
+        # Verify over the board's EXACT as-mined input when the caller
+        # stashed it (P1 adoption path): raw submitted header bytes + the
+        # submitted nonce appended. block.header.serialize() embeds the
+        # nonce into the header's nonce field; boards whose mining buffer
+        # keeps that field at 0 (classic builds append the nonce without
+        # embedding) hashed a different input, so the re-serialized form
+        # never reproduces their proof. Falls back to serialize() for
+        # callers that don't stash (legacy/external paths — unchanged).
+        _ser = getattr(block, '_p1_raw_header', None) or block.header.serialize()
+        _p1_nonce = getattr(block, '_p1_nonce', block.header.nonce)
         header_hash = None
         for _sz in (16384, 32768, SCRATCHPAD_SIZE):
             for _fb in (True, False):
-                _vh = crystal_hash_firmware(_ser, block.header.nonce,
+                _vh = crystal_hash_firmware(_ser, _p1_nonce,
                                             scratchpad_size=_sz,
                                             software_hmac_fallback=_fb)
                 if check_difficulty(_vh, block.header.difficulty_target):
