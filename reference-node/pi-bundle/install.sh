@@ -90,6 +90,16 @@ if command -v ufw >/dev/null; then
   ufw allow 21100/tcp >/dev/null 2>&1 || true
 fi
 
+# 5b. Network graph beacon — anonymous self-registration (node_id + height
+#     + served-miner fleet) every 2 min, so the node shows live on
+#     https://quartzchain.net/network.html. Idempotent: replaces any prior
+#     beacon cron line, never duplicates.
+if [ -f "$DIR/beacon.py" ]; then
+  cp "$DIR/beacon.py" "$DEST/"
+  ( crontab -l 2>/dev/null | grep -vF '/opt/quartz-node/beacon.py' || true ; \
+    echo '*/2 * * * * python3 /opt/quartz-node/beacon.py >/dev/null 2>&1' ) | crontab - || true
+fi
+
 # ---------------------------------------------------------------------------
 # 6. Optional: Quartz LLM node — pay-per-request local inference for QZ
 #    (spike 001, validated on live testnet: payment → claim → signed receipt)
@@ -169,6 +179,7 @@ systemctl --no-pager -l status quartz-node | head -8
 echo
 echo "✅ Node running on port 21100 (standby + mining gateway)"
 echo "   Logs:     journalctl -u quartz-node -f  → '🔄 Synced +N blocks' = p2p mode"
+echo "   Beacon:   graph entry every 2 min → https://quartzchain.net/network.html"
 echo "   Test:     curl http://$(hostname -I 2>/dev/null | awk '{print $1}'):21100/api/v1/info"
 echo "   Mine:     ESP32 captive portal → Node field = this Pi's LAN IP (no rebuild)"
 echo

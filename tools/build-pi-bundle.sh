@@ -22,6 +22,11 @@ cp reference-node/pi-bundle/install.sh \
 # LLM node flavor (spike 001) — install.sh enables it via INSTALL_LLM=…
 cp spikes/001-llm-node/llm_node.py "$STAGE/"
 
+# Network graph beacon — install.sh crons it every 2 min
+# (canonical source: site/downloads/beacon.py, also served at
+# quartzchain.net/downloads/beacon.py)
+cp site/downloads/beacon.py "$STAGE/"
+
 # Chain snapshot: bake the live node's current chain so fresh installs start at
 # the tip. (Reinstalls never clobber existing on-Pi chain data — install.sh.)
 mkdir -p "$STAGE/testnet-data"
