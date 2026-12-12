@@ -17,6 +17,7 @@ cp reference-node/testnet.py "$STAGE/"
 cp reference-node/pi-bundle/install.sh \
    reference-node/pi-bundle/quartz-node.service \
    reference-node/pi-bundle/quartz-llm.service \
+   reference-node/pi-bundle/p1-mode.txt \
    reference-node/pi-bundle/README.md "$STAGE/"
 # LLM node flavor (spike 001) — install.sh enables it via INSTALL_LLM=…
 cp spikes/001-llm-node/llm_node.py "$STAGE/"
