@@ -5,6 +5,7 @@ Mirrors the ESP32 firmware structures exactly (little-endian, packed).
 """
 
 import hashlib
+import os
 import struct
 import time
 from dataclasses import dataclass, field
@@ -311,9 +312,11 @@ def adjust_difficulty(current_target: int, actual_time: int, expected_time: int)
     return new_target
 
 
-def retarget_difficulty_bits(current_bits: int, blocks: list,
-                              target_block_time: int) -> int:
-    """Calculate new difficulty bits — rate-based retargeting.
+def _retarget_difficulty_bits_count(current_bits: int, blocks: list,
+                                     target_block_time: int) -> int:
+    """LEGACY (demoted 2026-12-12): wall-clock block-rate estimator.
+
+    Kept as the one-env-var rollback lane (QUARTZ_DIFF_CONTROLLER=count).
 
     Changed 2026-12-11 03:2x from per-gap statistics (mean, then median)
     to a BLOCK-RATE estimator. The decorative server-mining path produces
@@ -330,6 +333,12 @@ def retarget_difficulty_bits(current_bits: int, blocks: list,
       +1 (overshoot is the enemy); descents stay fast (stalls hurt).
     - The freeze guard (/mining/work, tip age > 10x target) remains the
       hard-stall backstop.
+
+    DEMOTED 2026-12-12 (Jaroslav Review 02): the wall-clock window plus
+    equal block weighting still amplified deviation — difficulty cascaded
+    16→4 with troughs at bits 1-4 (30-60× over-target emission bursts).
+    Replaced by the chain-derivable work-rate controller below; see its
+    docstring for the shadow-mode evidence.
     """
     if len(blocks) < 2:
         return current_bits
@@ -359,6 +368,118 @@ def retarget_difficulty_bits(current_bits: int, blocks: list,
     new_bits = max(1, min(new_bits, 32))
 
     return new_bits
+
+
+# Minimum seconds between difficulty TRANSITIONS (Review 02 §03B damping).
+# Anchored on chain headers: the gap between the tip and the last block
+# whose bits differ from its predecessor.
+_WORKRATE_MIN_INTERVAL_S = 600
+# Backward scan cap for the last-transition search (≈36h at target rate).
+_WORKRATE_TRANSITION_SCAN = 4320
+
+
+def _retarget_difficulty_bits_workrate(current_bits: int, blocks: list,
+                                        target_block_time: int) -> int:
+    """Work-rate difficulty controller — Jaroslav Review 02 §03B, promoted
+    from shadow to consensus 2026-12-12 (rollout step 3, Norman-approved).
+
+    Measures the chain's effective work rate over the last 20 MINED blocks
+    (W = Σ 2^bits of those headers, T = their block-timestamp span) and
+    steers toward one block per target_block_time:
+
+        desired_bits = log2(target_block_time · W / T)
+
+    WHY THIS ONE: the count-rule it replaces amplifies deviation (Review
+    02: aggressive feedback loop, delayed feedback, insufficient damping).
+    This controller ran 10.75h in shadow mode first — 1671 paired
+    decisions, 96% hold, ±1 steps only, desired band [7.6, 14.8] while
+    the live controller crashed to bits 1 and climbed to 19. Its
+    equilibrium for the current fleet (~260 H/s combined) is
+    log2(30·260) ≈ 12.9 — mid-band at the documented difficulty 13.
+
+    CONSENSUS-GRADE PROPERTIES (report caveats addressed):
+    - PURE CHAIN DATA: W, T and the min-interval anchor all come from
+      block headers — no wall clock anywhere — so an independent replayer
+      can reproduce every normal-operation transition from the chain alone
+      (closes the 2026-12-11 replay-determinism flag for normal
+      operation). The boot clamp (seed force-13) and the freeze guard
+      remain documented non-determinisms; snapshot fallback bridges them.
+    - EXACT INTEGER HYSTERESIS: float log2 never touches the decision
+      (report caveat). With R = target_block_time·W/T: climb iff
+      R > 2^(bits+3/4) ⟺ (target·W)^4 > 8·(T·2^bits)^4; descend iff
+      R < 2^(bits−3/4) ⟺ 8·(target·W)^4 < (T·2^bits)^4 — the ±0.75-bit
+      comparison raised to the 4th power (2^(4·3/4) = 8).
+    - ±1 BIT MAX per retarget; 600s minimum interval between transitions
+      (scanned on chain headers, cap 4320 blocks — deeper than the
+      shadow's 21-block window so fast regimes still get the full 600s
+      damp); clamp [1, 32].
+    - The freeze guard (/mining/work, tip age > 10× target, −2 floor 13)
+      stays the hard-stall backstop; the post-load warm-up (60 accepted
+      blocks) is unchanged.
+    """
+    if len(blocks) < 21:
+        return current_bits
+
+    window = blocks[-21:]
+    bits_seq = [b.header.difficulty_target for b in window]
+    ts_seq = [b.header.timestamp for b in window]
+
+    # Work of the 20 blocks MINED inside the window (exclude the oldest
+    # header — it predates the span). Bits guarded to [1, 32].
+    work = 0
+    for _b in bits_seq[1:]:
+        work += 1 << max(1, min(32, _b))
+    span = ts_seq[-1] - ts_seq[0]
+    if span <= 0:
+        return current_bits
+
+    # Minimum adjustment interval, anchored on the last difficulty
+    # transition in the chain headers.
+    tip_ts = ts_seq[-1]
+    last_change_ts = None
+    _prev_bits = None
+    for _i, _blk in enumerate(reversed(blocks)):
+        if _i >= _WORKRATE_TRANSITION_SCAN:
+            break
+        _bits = _blk.header.difficulty_target
+        if _prev_bits is not None and _bits != _prev_bits:
+            last_change_ts = _blk.header.timestamp
+            break
+        _prev_bits = _bits
+    if (last_change_ts is not None
+            and (tip_ts - last_change_ts) < _WORKRATE_MIN_INTERVAL_S):
+        return current_bits  # inside the minimum interval — hold
+
+    # 0.75-bit hysteresis in exact integer math (see docstring).
+    _bits = max(1, min(32, current_bits))
+    left = (target_block_time * work) ** 4
+    right = (span * (1 << _bits)) ** 4
+    if left > 8 * right:
+        new_bits = _bits + 1             # rate too fast — climb slowly
+    elif 8 * left < right:
+        new_bits = _bits - 1             # rate too slow — one bit down
+    else:
+        new_bits = _bits                 # within band — hold
+
+    return max(1, min(new_bits, 32))
+
+
+def retarget_difficulty_bits(current_bits: int, blocks: list,
+                              target_block_time: int) -> int:
+    """Difficulty controller dispatch (2026-12-12).
+
+    QUARTZ_DIFF_CONTROLLER selects the controller; the default is the
+    chain-derivable work-rate controller (Review 02 §03B, consensus
+    rollout step 3). 'count' restores the demoted 2026-12-11 wall-clock
+    estimator without a redeploy — the rollback lane.
+    """
+    controller = (os.environ.get('QUARTZ_DIFF_CONTROLLER', 'workrate')
+                  .strip().lower())
+    if controller in ('count', 'count-rule', 'legacy'):
+        return _retarget_difficulty_bits_count(current_bits, blocks,
+                                               target_block_time)
+    return _retarget_difficulty_bits_workrate(current_bits, blocks,
+                                              target_block_time)
 
 
 def verify_checkpoint(height: int, block_hash: bytes) -> bool:
