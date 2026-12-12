@@ -80,7 +80,7 @@ Phased response to the Dec 8-10 external security audit (Jaroslav Štěpán — 
 
 The message-layer design from the P1-cutover night (2026-12-12). Nothing here is committed build order — it's the design direction, revisited after the core gates (difficulty controller, dual-node replay) — **both gates have now passed: the work-rate difficulty controller shipped 2026-12-12 (the 2-up-2-down experiment verified the bounded behavior and found the true equilibrium at 12), and the dual-node replay bridged the transitions via snapshot fallback ✓.**
 
-- [ ] **Prerequisite — the message-lane fix**: the adoption path must carry pending messages (queued messages don't confirm post-adoption; found via the demo-payment scan 2026-12-12). Nothing message-related ships until this works.
+- [x] **Prerequisite — the message-lane fix — SHIPPED 2026-12-12 (commit 380031d)**: the adoption path now attaches pending messages to fleet-mined P1 templates — the attach lived only in the disabled seed-mining path, so carriers never confirmed post-adoption (found via the demo-payment scan 2026-12-12). Verified live: the demo anchor + receipts confirmed on-chain; pay-to-pin and the web demo run on it.
 - [ ] **The framing spec — four modes, one byte:**
   - Mode 0 — plaintext: public telemetry and registries (the sensor story — cold-01 readings, name registry). The current feature.
   - Mode 1 — vaulted placeholders (ClaimCheck pattern): device→owner — structure public on-chain, sensitive values replaced with reversible tokens vaulted locally. ClaimCheck already runs on the Pi (arm64). The chain reader is the vault holder.
@@ -101,6 +101,18 @@ The message-layer design from the P1-cutover night (2026-12-12). Nothing here is
 - Messages live in every node's copy forever — the cap is the guardrail for permanence math.
 
 **Positioning:** message transport, not a messaging service — paid, permanent, encrypted device messaging; the wallet is the client. Don't pivot the pitch; let the messenger grow on the wallet.
+
+### 8. Protocol Governance & QIPs — OPEN (added 2026-12-12)
+
+Brute-force stays the mode for Tier 1/2; gates only where a change can fork the network. Full spec: docs/PROTOCOL-CHANGES.md · decision log: docs/DECISIONS.md.
+
+- [ ] **QIP process — establish**: Quartz Improvement Proposals — numbered QIP docs (QIP-0001+), one page each (what / why / what breaks / firmware impact / migration plan). Required for Tier-3 (consensus) changes; Tier-1 (off-chain) and Tier-2 (node software, no consensus) ship same-day without a QIP. First QIP candidate: PUF attestation (P2).
+- [x] **Decision log — docs/DECISIONS.md (seeded 2026-12-12)**: one line per protocol decision (date · what · why · consequence). Seeded retroactively: dev-fund killed pre-git (rationale unknown — consequence: faucet dried, needed manual funding + the faucet miner), testnet reset 2026-12-11, today's changes (carriers, fee floor, hardening, largest-first, faucet miner).
+- [x] **PROTOCOL-CHANGES.md — the three-tier spec (written 2026-12-12)**: Tier 1 off-chain (ship freely) / Tier 2 node-software (ship same-day, bundle to Pi) / Tier 3 consensus (proposal → shadow mode → dual-node replay → coordinated flip → rollback lane). Shadow mode already proven: the difficulty controller ran 1,671 shadow decisions before promotion (2026-12-12).
+- [ ] **Beacon protocol-version**: nodes advertise their protocol version in /api/v1/nodes/register + the network graph — stale nodes become visible (the Pi ran 4+ patches behind, unnoticed until manually checked 2026-12-12).
+- [ ] **Dual-node replay gate (Jaroslav)** — formalize as the standing acceptance gate for every Tier-3 change: the changed node re-processes chain history and must reach identical tip/UTXO/balances before the fleet upgrades.
+- [ ] **Soft-fork design discipline**: prefer stricter-only changes (old nodes lag gracefully) over looser ones (everyone upgrades or splits). PUF attestation should ship soft-forkable — old nodes see quarries as valid-but-unattested metadata.
+- [ ] **P3+ — quarry-based governance (speculation)**: registered, PUF-attested devices signaling protocol votes — one-device-one-vote, Sybil-resistant by hardware. Parked so the idea isn't lost.
 
 ## 📈 Scaling Ladder — If Quartz Catches On
 
