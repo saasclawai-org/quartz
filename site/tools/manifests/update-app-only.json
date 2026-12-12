@@ -1,6 +1,6 @@
 {
   "name": "Quartz Miner (app update)",
-  "version": "0.4.20",
+  "version": "0.4.21",
   "new_install_prompt_erase": false,
   "builds": [
     {
@@ -16,11 +16,11 @@
       "chipFamily": "ESP32-C3",
       "parts": [
         {
-          "path": "../../firmware/quartz-app-v08912-c3.bin",
+          "path": "../../downloads/quartz-app-v08917-c3.bin",
           "offset": 131072
         }
       ]
     }
   ],
-  "notes": "0.4.20 (v089.12): relay over BLE chars on C3 + classic (0A0C status, 0A0D commands). Preserves wallet + WiFi."
+  "notes": "0.4.21 (v089.17, C3): eFuse provisioning fix + message dedup + PUF honesty. Preserves wallet + WiFi."
 }

@@ -1,6 +1,6 @@
 {
   "name": "Quartz Miner",
-  "version": "0.4.21",
+  "version": "0.4.22",
   "builds": [
     {
       "chipFamily": "ESP32",
@@ -24,12 +24,12 @@
       "chipFamily": "ESP32-C3",
       "parts": [
         {
-          "path": "../../downloads/quartz-c3-merged-v08912.bin",
+          "path": "../../downloads/quartz-c3-merged-v08917.bin",
           "offset": 0
         }
       ]
     }
   ],
-  "notes": "0.4.21 (v089.12): relay over BLE on C3 + classic — 0A0C status JSON, 0A0D bonded commands (serial syntax); classic joins the v089.x line (WiFi provisioning over BLE, stats CCCD, pairing fixes). S3 pending.",
+  "notes": "0.4.22 (v089.17, C3): eFuse provisioning fix — all 32 key bytes filled, key purpose + write protection actually set (the old loop filled 16 and burned stack residue into the rest — the identical KEY0 pattern across boards); includes v089.16 message dedup + v089.15 PUF honesty. Classic + S3 builds unchanged (v089.12-era).",
   "new_install_prompt_erase": false
 }
