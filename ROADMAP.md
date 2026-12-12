@@ -90,6 +90,7 @@ The message-layer design from the P1-cutover night (2026-12-12). Nothing here is
 - [ ] **Vault storage + distribution**: the vault lives on the scrubbing device (the Pi for board telemetry — ClaimCheck already runs there; the wallet for composed messages), encrypted with the vault passphrase; distribution = per-reader vault blobs + Shamir-split at fleet scale; compression inside the blob (telemetry 2-4×).
 - [ ] **Chunking**: self-delivering per chunk (mode framing per chunk) — longer messages via multi-tx, economics-bounded.
 - [ ] **TX_DATA_LIMIT raise**: coordinated activation if a carrier use case demands bigger messages — last resort; exhaust the anchor mode first.
+- [ ] **Blob hosting on nodes (Swarm-adjacent, scope-disciplined)**: hash-anchored blobs hosted by gateways/seed, pay-to-store via QZ — steal Swarm's postage-stamp pricing (per byte × duration). SCOPE BOUNDARY: a node feature (bilateral hosting, no swarm-wide availability guarantees, no reserve/erasure-coding) — NOT a decentralized-storage network; that's Swarm/IPFS/Arweave territory and a multi-year lift. Nodes-as-storage utility = QZ use #4 (mining, payments, messages, storage).
 
 **Conventions (free, do first):**
 - [ ] No real names or identifiers in public payloads (the biggest leak — device labels like `Jarda-S3-01` are on-chain forever).
