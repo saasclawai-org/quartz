@@ -160,12 +160,13 @@ async function pay() {
 
 function watchReceipt(cid) {
   if (receiptTimer) clearInterval(receiptTimer);
-  const deadline = Date.now() + 6 * 60 * 1000;
+  const deadline = Date.now() + 8 * 60 * 1000;
   receiptTimer = setInterval(async () => {
     try {
-      const d = await api('/api/v1/messages');
-      const hit = (d.data.messages || []).find(m => (m.data_text || '').startsWith('m3r pin ok ' + cid));
-      if (!hit) {
+      // /pins?cid reads the service's persistent state — works beyond
+      // the /messages 50-block window
+      const r = await api('/pin-demo/pins?cid=' + encodeURIComponent(cid));
+      if (!r.ok || !r.data.pinned) {
         if (Date.now() > deadline) {
           $('out-pinstate').textContent = 'still watching — the request is durable; any later payment pins it';
           clearInterval(receiptTimer);
@@ -173,16 +174,15 @@ function watchReceipt(cid) {
         return;
       }
       clearInterval(receiptTimer);
-      $('out-pinstate').innerHTML = hit.confirmed
-        ? '<span class="ok">✓ pinned &amp; anchored — digest verified against the chain hash</span>'
-        : '<span class="dot"></span>receipt queued (confirms next block)';
+      const e = r.data.entry || {};
+      $('out-pinstate').innerHTML = '<span class="ok">✓ pinned &amp; anchored — digest verified against the chain hash</span>';
       const rc = $('out-receipt');
       rc.style.display = 'block';
-      rc.textContent = 'receipt ' + hit.txid + (hit.block ? ' · block ' + hit.block : '') +
-        ' · ' + (hit.data_text || '').slice(0, 60) + '…';
+      rc.textContent = 'pin recorded · paid via ' + (e.pay_tx || '?') +
+        (e.receipt ? ' · receipt ' + e.receipt : '');
       $('out-paybox').style.display = 'none';
       refreshStatus();
-    } catch (e) {}
+    } catch (err) {}
   }, 4000);
 }
 

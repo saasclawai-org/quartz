@@ -63,6 +63,7 @@ def load_state():
     st.setdefault('requests_seen', [])
     st.setdefault('pinned', {})
     st.setdefault('queue', [])
+    st.setdefault('retry_payments', [])
     return st
 
 
@@ -77,7 +78,7 @@ def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-def try_pin(req):
+def try_pin(req, timeout=180):
     """Fetch content, verify sha256 against the chain digest, pin.
 
     Returns None on success or an error string.
@@ -85,7 +86,7 @@ def try_pin(req):
     cid, digest = req['cid'], req['digest']
     try:
         p = subprocess.run([IPFS, 'cat', cid], capture_output=True,
-                           timeout=180)
+                           timeout=timeout)
         if p.returncode != 0:
             return f"ipfs cat failed: {p.stderr.decode()[:90]}"
         actual = hashlib.sha256(p.stdout).hexdigest()
@@ -109,10 +110,10 @@ def post_receipt(req, pay):
         r = http_json('/api/v1/messages/send', {
             'from': 'pin-service', 'to': req.get('from', ''), 'text': text})
         log(f"receipt queued: {r.get('txid', '?')} -> {text}")
-        return True
+        return r.get('txid', '') or None
     except Exception as e:
         log(f"receipt post failed: {e}")
-        return False
+        return None
 
 
 def main():
@@ -140,6 +141,35 @@ def main():
                             f"from {m.get('from', '')[:16]}")
             st['requests_seen'] = st['requests_seen'][-500:]
 
+            # 1b. Retry pins that failed under an already-paid fee — the
+            # payment stays OPEN until the pin succeeds (3 attempts,
+            # then parked with the fee retained and logged).
+            for rp in list(st['retry_payments']):
+                if time.time() < rp.get('next_try', 0):
+                    continue
+                rp['attempts'] = rp.get('attempts', 0) + 1
+                err = try_pin(rp['req'], timeout=60)
+                if err:
+                    if rp['attempts'] >= 3:
+                        log(f"pin abandoned after {rp['attempts']} attempts: "
+                            f"{rp['req']['cid'][:16]}... — fee retained "
+                            f"(pay_tx {rp['pay']['txid'][:16]})")
+                        st['retry_payments'].remove(rp)
+                    else:
+                        rp['next_try'] = time.time() + 45
+                        log(f"retry pin FAILED ({err}) — attempt "
+                            f"{rp['attempts']}/3, next in 45s")
+                    continue
+                st['pinned'][rp['req']['cid']] = {
+                    'digest': rp['req']['digest'],
+                    'pay_tx': rp['pay']['txid'][:16],
+                    'ts': int(time.time()), 'from': rp['req'].get('from', '')}
+                _rc = post_receipt(rp['req'], rp['pay'])
+                if _rc:
+                    st['pinned'][rp['req']['cid']]['receipt'] = _rc
+                st['retry_payments'].remove(rp)
+                log(f"PINNED (retry) {rp['req']['cid']}")
+
             # 2. Payments received by the pin wallet (0-conf included)
             addr = http_json(f'/api/v1/address/{PIN_WALLET}/txs?min_amount=1')
             pays = (addr.get('transactions') or addr.get('txs') or [])
@@ -157,13 +187,17 @@ def main():
                 req = st['queue'].pop(0)
                 err = try_pin(req)
                 if err:
-                    log(f"pin FAILED ({err}) — request requeued")
-                    st['queue'].insert(0, req)
+                    log(f"pin FAILED ({err}) — fee stays open, retrying")
+                    st['retry_payments'].append({
+                        'pay': pay, 'req': req, 'attempts': 0,
+                        'next_try': time.time() + 45})
                 else:
                     st['pinned'][req['cid']] = {
                         'digest': req['digest'], 'pay_tx': txid[:16],
                         'ts': int(time.time()), 'from': req.get('from', '')}
-                    post_receipt(req, pay)
+                    _rc = post_receipt(req, pay)
+                    if _rc:
+                        st['pinned'][req['cid']]['receipt'] = _rc
                     log(f"PINNED {req['cid']}")
             st['payments_seen'] = st['payments_seen'][-500:]
             save_state(st)
@@ -297,7 +331,21 @@ class _DemoHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith('/pins'):
-            self._send(200, _demo_pins())
+            _cid = None
+            if '?' in self.path:
+                for _kv in self.path.split('?', 1)[1].split('&'):
+                    if _kv.startswith('cid='):
+                        _cid = _kv[4:]
+            st = load_state()
+            if _cid:
+                # Per-CID lookup — the demo page's receipt watcher uses
+                # this (works beyond the /messages 50-block window).
+                entry = st['pinned'].get(_cid)
+                self._send(200, {'wallet': PIN_WALLET, 'fee_qz': FEE_QZ,
+                                 'pinned': bool(entry),
+                                 'entry': entry or None})
+            else:
+                self._send(200, _demo_pins())
         elif self.path.startswith('/health'):
             self._send(200, {'ok': True, 'wallet': PIN_WALLET,
                              'fee_qz': FEE_QZ})
