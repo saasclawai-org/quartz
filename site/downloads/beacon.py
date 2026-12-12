@@ -47,7 +47,13 @@ except Exception:
     miners = ''
 
 qs = urlencode({'node_id': node_id, 'role': ROLE, 'height': height, 'miners': miners})
-req = urllib.request.Request(SEED + '?' + qs)
+# 2026-12-12: Cloudflare 403s the default Python-urllib UA on quartzchain.net
+# (diagnosed live: the same URL 200s with curl/QuartzNode UA and 403s with
+# Python-urllib). The node's own sync HTTP already rides QuartzNode/1.0 and
+# passes all day — send the same UA.
+req = urllib.request.Request(SEED + '?' + qs,
+                             headers={'User-Agent':
+                                      'QuartzNode/1.0 (+https://quartzchain.net)'})
 try:
     print(urllib.request.urlopen(req, timeout=10).read().decode())
 except Exception as e:
