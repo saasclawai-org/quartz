@@ -1588,6 +1588,30 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 # computation diverges during stalls (11 vs 13).
                 _tpl_block.header.difficulty_target = self.chain.current_difficulty
                 print(f"🔧 P1 tpl: chain.current_difficulty={self.chain.current_difficulty} header.difficulty={_tpl_block.header.difficulty_target} consensus.current_difficulty={self.chain.consensus.current_difficulty}")
+                # Attach pending messages as zero-fee data-carrier txs (same
+                # rule as mine_block). P1 adopt reconstructs the adopted block
+                # from this cached template, so carriers must be merkle-bound
+                # HERE — mine_block's attach path only fires when the seed's
+                # own simulator wins a block, which the fleet never lets
+                # happen (2026-12-12: messages queued since the adopt flip
+                # never confirmed).
+                _pending = getattr(self.chain, '_pending_msgs', [])
+                if _pending:
+                    _carriers = []
+                    for entry in list(_pending):
+                        if (len(_tpl_block.transactions)
+                                + len(_carriers) + 1 >= MAX_BLOCK_TXS):
+                            break
+                        _ctx = _msg_entry_to_tx(entry)
+                        if any(t.txid == _ctx.txid for t in _carriers):
+                            continue
+                        _carriers.append(_ctx)
+                    if _carriers:
+                        _tpl_block.transactions = (list(_tpl_block.transactions)
+                                                   + _carriers)
+                        _tpl_block.build_header()
+                        print(f"📨 tpl: attached {len(_carriers)} message "
+                              f"carrier(s)")
                 _hdr = _tpl_block.header.serialize()
                 # Key templates by the nonce-field-free prefix [0:76]: C3
                 # boards embed the found nonce in the field on submit; WROOM
@@ -2181,6 +2205,25 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 _confirmed = {t.txid for t in _block.transactions}
                 self.chain.mempool = [t for t in self.chain.mempool
                                       if t.txid not in _confirmed]
+                # Drain the pending-message queue for carriers confirmed in
+                # this block (same drain mine_block does — without it the
+                # carriers would re-attach to every subsequent template).
+                _pending = getattr(self.chain, '_pending_msgs', None)
+                if _pending:
+                    try:
+                        with self.chain._save_lock:
+                            _before = len(_pending)
+                            self.chain._pending_msgs = [
+                                m for m in _pending
+                                if _msg_entry_to_tx(m).txid not in _confirmed
+                            ]
+                            if _before != len(self.chain._pending_msgs):
+                                self.chain.save_pending_msgs()
+                                print(f"📨 Messages confirmed: "
+                                      f"{_before - len(self.chain._pending_msgs)} "
+                                      f"(pending: {len(self.chain._pending_msgs)})")
+                    except Exception as _drain_err:
+                        print(f"📨 carrier drain error: {_drain_err}")
                 self.chain.save()
                 # Observability (Review 02 rollout step 1+2): log the real
                 # controller decision (bits delta across accept) + the SHADOW
