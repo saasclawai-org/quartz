@@ -6,6 +6,7 @@ marked unknown where lost.
 
 ## 2026-12-12
 
+- consensus target design recorded — docs/CONSENSUS.md (PoW + PUF-attested hardware bound, heaviest-chain fork choice, work-rate controller, two-layer node registry) · Norman's directive into docs
 - adaptive fee floor — fee = MIN_RELAY_FEE × serialized tx size + 50 margin, in /send + faucet · the flat 1000-sat fee rejected fragmented wallets (>8 inputs) · shipped (6823831)
 - hardening sweep — messages/send rate limit (10/min + 60/hr per IP) + from/to caps + carrier queue cap 500; poison-tx eviction ported to the adopt-reject path; /send largest-first UTXO selection · flood/stall/fee-floor hardening from the bug sweep · shipped (fa09af5)
 - message carriers attached to fleet-mined P1 templates · carriers never confirmed since the adopt flip (the attach lived only in the disabled seed-mining path) · shipped (380031d)
