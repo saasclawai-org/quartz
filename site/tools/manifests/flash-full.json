@@ -6,7 +6,7 @@
       "chipFamily": "ESP32",
       "parts": [
         {
-          "path": "../../downloads/quartz-esp32-merged-v08912.bin",
+          "path": "../../downloads/quartz-esp32-merged-v08915.bin",
           "offset": 0
         }
       ]

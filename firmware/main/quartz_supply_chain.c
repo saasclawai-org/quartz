@@ -30,7 +30,14 @@ static const char *TAG = "QZ.SUPPLY";
 
 /* eFuse fields */
 #define QZ_EFUSE_BLOCK    EFUSE_BLK_KEY0
+#if CONFIG_IDF_TARGET_ESP32
+/* Classic ESP32: the eFuse blocks have fixed roles (no per-block key-purpose
+ * field) and no HMAC peripheral — the device key burns as the user key,
+ * identity-only. The PoW runs the software-fallback path here. */
+#define QZ_EFUSE_KEY_PURPOSE ESP_EFUSE_KEY_PURPOSE_USER
+#else
 #define QZ_EFUSE_KEY_PURPOSE ESP_EFUSE_KEY_PURPOSE_HMAC_DOWN_ALL
+#endif
 
 /* ============ Internal State ============ */
 
@@ -157,11 +164,21 @@ qz_err_t quartz_efuse_provision(uint8_t key_out[32]) {
 
     /* v090 fix: the key purpose + write protection are now actually
      * applied (they were comments-only — the reason every provisioned
-     * board showed KEY_PURPOSE=USER with RD_DIS=0). */
+     * board showed KEY_PURPOSE=USER with RD_DIS=0).
+     * Classic ESP32 (2026-12-12): the chip's eFuse has no per-block
+     * key-purpose field and no HMAC peripheral — the key burns as the
+     * user key, identity-only, and the PoW runs the software-fallback
+     * path here (which never consumes the key). */
+#if CONFIG_IDF_TARGET_ESP32
+    esp_err_t wp = esp_efuse_set_write_protect(QZ_EFUSE_BLOCK);
+    ESP_LOGI(TAG, "eFuse key write-protect (%s) — classic ESP32: no key-purpose field",
+             esp_err_to_name(wp));
+#else
     esp_err_t pp = esp_efuse_set_key_purpose(QZ_EFUSE_BLOCK, QZ_EFUSE_KEY_PURPOSE);
     esp_err_t wp = esp_efuse_set_write_protect(QZ_EFUSE_BLOCK);
     ESP_LOGI(TAG, "eFuse key purpose set (%s), write-protect (%s)",
              esp_err_to_name(pp), esp_err_to_name(wp));
+#endif
 
     ESP_LOGI(TAG, "eFuse key burned and write-protected. Key commitment: "
              "SHA-256 will be computed in birth certificate.");
