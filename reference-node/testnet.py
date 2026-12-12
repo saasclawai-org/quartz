@@ -77,6 +77,34 @@ class FaucetRateLimiter:
 
 
 FAUCET_LIMIT = FaucetRateLimiter()
+
+
+class IPRateLimiter:
+    """Generic per-IP sliding-window limiter for public POST endpoints."""
+
+    def __init__(self, max_events, window_s):
+        self.max = max_events
+        self.window = window_s
+        self._events = {}    # ip -> [ts, ...]
+        self._lock = threading.Lock()
+
+    def allow(self, ip):
+        """Returns (allowed, retry_after_s)."""
+        now = time.time()
+        with self._lock:
+            ts = [t for t in self._events.get(ip, []) if now - t < self.window]
+            if len(ts) >= self.max:
+                self._events[ip] = ts
+                return False, int(self.window - (now - ts[0])) + 1
+            ts.append(now)
+            self._events[ip] = ts
+            return True, 0
+
+
+MSG_RATE_MIN = IPRateLimiter(10, 60)     # messages/send: 10/min per IP
+MSG_RATE_HOUR = IPRateLimiter(60, 3600)  # ...and 60/hour per IP
+PENDING_MSGS_MAX = 500                   # carrier queue cap (drains ~10/block)
+
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -1980,6 +2008,24 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             # Send a message via an on-chain data-carrier transaction.
             # Queued in _pending_msgs; the block builder attaches the
             # carrier tx to the next mined block (zero-fee, no UTXO impact).
+            # v2026-12-12: rate-limited + queue-capped — the queue was
+            # unbounded before (spam fills pending_msgs.json; carrier
+            # slots drain at ~10/block).
+            ip = self.client_address[0]
+            if ip.startswith('127.') or ip == '::1':
+                xff = self.headers.get('X-Forwarded-For', '')
+                if xff:
+                    ip = xff.split(',')[0].strip()
+            _ok, _wait = MSG_RATE_MIN.allow(ip)
+            if not _ok:
+                self.json_error(429, f'Rate limit: 10 messages/min — '
+                                     f'retry in ~{max(_wait, 1)}s')
+                return
+            _ok, _wait = MSG_RATE_HOUR.allow(ip)
+            if not _ok:
+                self.json_error(429, f'Rate limit: 60 messages/hour — '
+                                     f'retry in ~{max(_wait // 60, 1)} min')
+                return
             sender = body.get('from', 'anonymous')
             recipient = body.get('to', '')
             text = body.get('text', '')
@@ -1989,6 +2035,9 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 return
             if len(text) > 160:
                 self.json_error(400, "Message too long (160 chars max)")
+                return
+            if len(sender) > 64 or len(recipient) > 64:
+                self.json_error(400, "from/to too long (64 chars max)")
                 return
 
             entry = {
@@ -2008,6 +2057,10 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             with self.chain._save_lock:
                 if not hasattr(self.chain, '_pending_msgs'):
                     self.chain._pending_msgs = []
+                if len(self.chain._pending_msgs) >= PENDING_MSGS_MAX:
+                    self.json_error(429, f"Message queue full "
+                                         f"({len(self.chain._pending_msgs)} pending) — try again soon")
+                    return
                 self.chain._pending_msgs.append(entry)
                 # Persist immediately so messages (incl. name registrations)
                 # survive node restarts — small delta file, not the 20 MB chain.
@@ -2195,6 +2248,34 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     _vs = getattr(self.chain, '_verify_stats', None)
                     if _vs is not None:
                         _vs['adoption_rejected'] = _vs.get('adoption_rejected', 0) + 1
+                    # v2026-12-12: port the poison-tx eviction from the legacy
+                    # mine_block path — a template tx that fails consensus at
+                    # adopt time must LEAVE the mempool, or every rebuilt
+                    # template re-serves it and every submit rejects (stall).
+                    # Only tx-index reasons trigger it; PoW/difficulty/
+                    # linkage/coinbase rejects keep the mempool untouched.
+                    try:
+                        import re as _re
+                        _m = _re.match(r"tx (\d+)", str(reason))
+                        if _m:
+                            _idx = int(_m.group(1))
+                            _btxs = getattr(_block, 'transactions', None) or []
+                            if 0 < _idx < len(_btxs):
+                                _bad = _btxs[_idx]
+                                _bad_out = {(ph, i2) for ph, i2, _s, _p in _bad.inputs}
+                                _evicted = []
+                                for entry in self.chain.consensus.mempool.list_txs():
+                                    if entry.tx.txid == _bad.txid or (entry.spends & _bad_out):
+                                        _evicted.append(entry.tx.txid)
+                                for t_txid in _evicted:
+                                    self.chain.consensus.mempool.remove(t_txid)
+                                _evict_set = set(_evicted)
+                                self.chain.mempool = [t for t in self.chain.mempool
+                                                      if getattr(t, 'txid', None) not in _evict_set]
+                                self.chain.save()
+                                print(f"🧹 Evicted {len(_evicted)} poison tx(s) from mempool — next template skips them")
+                    except Exception as _ev_err:
+                        print(f"🧹 Poison-tx eviction failed: {_ev_err}")
                     self.json_error(400, f'rejected: {reason}')
                     return
 
@@ -2517,9 +2598,13 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 # UTXOs locked to this address, and outputs pay the recipient
                 # (plus change back to the sender).
                 utxo_set = self.chain.consensus.utxo_set
+                # v2026-12-12: LARGEST-first — minimizes the input count
+                # (smaller tx → lower fee, stays under the min-relay and
+                # max-size floors). Smallest-first grabbed dust first and
+                # bloated multi-input txs.
                 sender_utxos = sorted(
                     utxo_set.get_utxos_for(from_addr.encode()),
-                    key=lambda u: u.amount,
+                    key=lambda u: u.amount, reverse=True,
                 )
                 # Covenant: locked outputs (founder-mined coins, immature
                 # coinbases) are unspendable — never select them. Spendable
@@ -2543,7 +2628,7 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     self.json_error(400, f"Insufficient UTXOs: {available / 1e8} QZ < {amount_qz} QZ + fee")
                     return
 
-                # Select UTXOs (smallest first) until the amount + fee is covered
+                # Select UTXOs (largest first) until amount + fee is covered
                 selected, covered = [], 0
                 for u in sender_utxos:
                     selected.append(u)
