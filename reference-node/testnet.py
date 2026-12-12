@@ -1846,15 +1846,15 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             self.json_response({"miners": miners, "count": len(miners)})
 
         elif path == '/api/v1/miners/active':
-            """Real hardware miners with live stats. Stale miners (>10 min) are pruned."""
+            """Real hardware miners with live stats. Entries are kept
+            non-destructively: dormant miners (silent >10 min) stay in the
+            stats with their lifetime blocks_found, and the response includes
+            them with their ages so the graph renders the gray 'stale' state.
+            (2026-12-12: the old prune deleted the entries, which erased
+            dormant boards' lifetime win counts and made the legend's stale
+            state unreachable.)"""
             stats = getattr(self.chain, 'miner_stats', {})
             now = time.time()
-            STALE_TIMEOUT = 600  # 10 minutes
-            # Prune stale miners from stats
-            stale_keys = [k for k, v in stats.items()
-                          if (now - v.get('last_submit', 0)) > STALE_TIMEOUT]
-            for k in stale_keys:
-                del stats[k]
             miners = []
             for key, v in stats.items():
                 miners.append({
