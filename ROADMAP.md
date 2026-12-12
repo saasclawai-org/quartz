@@ -76,6 +76,31 @@ Phased response to the Dec 8-10 external security audit (Jaroslav Štěpán — 
 - [ ] Full quarry system: on-chain registration, 15%/week drip, PUF device fingerprints (mainnet milestone — whitepaper §Quarry)
 - **Goal:** mined supply releases gradually, no staking, payments stay liquid
 
+### 7. Messaging Wishlist — design exploration (Dec 2026)
+
+The message-layer design from the P1-cutover night (2026-12-12). Nothing here is committed build order — it's the design direction, revisited after the core gates (difficulty controller, dual-node replay).
+
+- [ ] **Prerequisite — the message-lane fix**: the adoption path must carry pending messages (queued messages don't confirm post-adoption; found via the demo-payment scan 2026-12-12). Nothing message-related ships until this works.
+- [ ] **The framing spec — four modes, one byte:**
+  - Mode 0 — plaintext: public telemetry and registries (the sensor story — cold-01 readings, name registry). The current feature.
+  - Mode 1 — vaulted placeholders (ClaimCheck pattern): device→owner — structure public on-chain, sensitive values replaced with reversible tokens vaulted locally. ClaimCheck already runs on the Pi (arm64). The chain reader is the vault holder.
+  - Mode 2 — ECDH-encrypted: party-to-party, content hidden from everyone but sender + recipient. OPEN DECISION: ECDH-with-Ed25519 (easy, not quantum-safe) vs ML-KEM (quantum-safe, heavier on ESP32) — the chain pitches quantum-safe; decide with Jaroslav before the spec freezes.
+  - Mode 3 — hash-anchored: arbitrary-length content off-chain, only its 32-byte hash on-chain. Integrity + timestamp provable; the chain stays lean. Reserve the mode byte now.
+- [ ] **The vault-distribution layer**: the vault rides with the message, encrypted to the reader's address key — self-contained delivery (structure for the world, values for the reader). Reader pubkey derivable from tx history (no key exchange).
+- [ ] **Vault storage + distribution**: the vault lives on the scrubbing device (the Pi for board telemetry — ClaimCheck already runs there; the wallet for composed messages), encrypted with the vault passphrase; distribution = per-reader vault blobs + Shamir-split at fleet scale; compression inside the blob (telemetry 2-4×).
+- [ ] **Chunking**: self-delivering per chunk (mode framing per chunk) — longer messages via multi-tx, economics-bounded.
+- [ ] **TX_DATA_LIMIT raise**: coordinated activation if a carrier use case demands bigger messages — last resort; exhaust the anchor mode first.
+
+**Conventions (free, do first):**
+- [ ] No real names or identifiers in public payloads (the biggest leak — device labels like `Jarda-S3-01` are on-chain forever).
+
+**Known constraints (honest):**
+- 256-byte data field per tx (TX_DATA_LIMIT) — consensus constant; ~195-227 usable plaintext bytes encrypted (AEAD overhead).
+- Metadata stays public regardless of encryption (addresses, timing, size) — content privacy ≠ anonymity; real anonymity = the payment-privacy work.
+- Messages live in every node's copy forever — the cap is the guardrail for permanence math.
+
+**Positioning:** message transport, not a messaging service — paid, permanent, encrypted device messaging; the wallet is the client. Don't pivot the pitch; let the messenger grow on the wallet.
+
 ## 📈 Scaling Ladder — If Quartz Catches On
 
 **The invariant that outranks TPS:** a $3 board must always be able to watch
