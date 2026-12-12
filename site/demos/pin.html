@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>📌 Pay-to-Pin Storage — Quartz Demo</title>
+<meta name="description" content="Pay-to-pin storage demo: upload a file to Quartz's IPFS node, anchor its SHA-256 on-chain, pay 10 testnet QZ, watch the pin service verify and pin it. No account, no escrow.">
+<style>
+:root {
+  --bg: #0a0a0f; --card: #1a1a2e; --accent: #9933ff;
+  --accent2: #00d4aa; --text: #e4e4ef; --muted: #8888a0; --warn: #ff6b35;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
+.container { max-width: 680px; margin: 0 auto; padding: 40px 20px; }
+h1 { color: var(--accent); font-size: 26px; margin-bottom: 6px; }
+h2 { color: var(--accent2); font-size: 18px; margin: 20px 0 8px; }
+p { margin-bottom: 10px; }
+.muted { color: var(--muted); font-size: 14px; }
+.card { background: var(--card); border-radius: 12px; padding: 24px; margin: 16px 0; border: 1px solid #2a2a3e; }
+.btn { background: var(--accent); color: #fff; border: none; padding: 14px 28px; border-radius: 10px; font-size: 16px; font-weight: 600; cursor: pointer; }
+.btn:disabled { opacity: 0.4; cursor: default; }
+.btn.ghost { background: transparent; border: 1px solid var(--accent); color: var(--accent); padding: 8px 16px; font-size: 14px; font-weight: 500; margin: 4px; }
+.btn.pay { background: var(--accent2); }
+code { background: #12121f; padding: 2px 6px; border-radius: 4px; font-family: 'SF Mono', Consolas, monospace; font-size: 12px; color: var(--accent2); word-break: break-all; }
+input[type=file] { color: var(--muted); font-size: 14px; margin-bottom: 12px; max-width: 100%; }
+.step { display: flex; gap: 12px; align-items: flex-start; text-align: left; padding: 12px 0; border-bottom: 1px dashed #2a2a3e; }
+.step:last-child { border-bottom: none; }
+.step .n { color: var(--accent); font-weight: 700; min-width: 20px; }
+.step .body { flex: 1; min-width: 0; }
+.state { font-size: 14px; margin-top: 4px; }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; animation: pulse 1.2s infinite; background: var(--warn); }
+@keyframes pulse { 0%,100% { opacity: 0.3; } 50% { opacity: 1; } }
+.ok { color: var(--accent2); }
+.err { color: var(--warn); }
+.pins { text-align: left; }
+.pin-row { padding: 8px 0; border-bottom: 1px solid #2a2a3e; font-size: 13px; }
+.pin-row:last-child { border-bottom: none; }
+.kv { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 14px; margin-bottom: 8px; }
+.kv span b { color: var(--muted); font-weight: 500; }
+a { color: var(--accent); }
+footer { text-align: center; color: var(--muted); padding: 24px; border-top: 1px solid #2a2a3e; margin-top: 32px; font-size: 13px; }
+</style>
+<script>window.fathom = window.fathom || {q: [["set","siteId","to1b70cl"],["trackPageview"]]};</script><script src="https://analytics.saasclaw.ai/tracker.js" defer id="fathom-script"></script></head>
+<body>
+<div class="container">
+  <h1>📌 Pay-to-Pin Storage</h1>
+  <p class="muted">Persistent storage as a machine payment. Pick a file — the demo uploads it to the
+  network's IPFS node, posts the content hash on-chain (a <b>mode-3</b> carrier message), and when the
+  <b>10 testnet QZ</b> fee lands, the pin service verifies the bytes against the chain digest and pins
+  them. Request, payment, receipt: three ordinary transactions — no account, no escrow, and the
+  integrity proof lives in the blockchain forever.</p>
+
+  <div class="card">
+    <div id="idle">
+      <p style="margin-bottom:14px">Choose a file to pin (≤ 64 KB):</p>
+      <input type="file" id="file">
+      <div style="margin-top:14px">
+        <button class="btn" id="go">Pin my file</button>
+        <button class="btn ghost" id="sample">use sample content</button>
+      </div>
+      <p class="muted err" id="err" style="display:none;margin-top:10px"></p>
+    </div>
+
+    <div id="flow" style="display:none">
+      <div class="step"><div class="n">1</div><div class="body"><b>Uploaded to IPFS</b> (unpinned — that's what the fee buys)<br><code id="out-cid"></code></div></div>
+      <div class="step"><div class="n">2</div><div class="body"><b>Pin request on-chain</b> (zero-fee mode-3 carrier)<br><code id="out-req"></code><div class="muted state" id="out-reqstate"></div></div></div>
+      <div class="step"><div class="n">3</div><div class="body"><b>Pay the fee</b> — 10 testnet QZ
+        <div id="out-paybox" style="margin-top:8px"><button class="btn pay" id="pay">Pay demo fee</button>
+        <div class="muted state" id="out-paystate"></div></div></div></div>
+      <div class="step"><div class="n">4</div><div class="body"><b>Service pins + posts receipt</b><div class="state" id="out-pinstate"><span class="dot"></span>watching for the receipt…</div><code id="out-receipt" style="display:none"></code></div></div>
+    </div>
+  </div>
+
+  <h2>How the anchoring works</h2>
+  <p class="muted">The pin request is an on-chain message <code>m3 sha256:&lt;digest&gt; ipfs:&lt;CID&gt;</code> —
+  the SHA-256 lives in the blockchain forever, the bytes live on IPFS. After payment the service
+  fetches the content, re-hashes it, and only pins when the digest matches the chain hash. Its receipt
+  (<code>m3r pin ok …</code>) is the on-chain proof. Verify any pin yourself:
+  <code>ipfs cat &lt;CID&gt;</code> → <code>sha256sum</code> → compare against the digest in the request message.</p>
+
+  <h2>Service status</h2>
+  <div class="card pins" id="statusbox"><span class="muted">loading…</span></div>
+
+  <p class="muted">Everything here is a real testnet transaction — explore it afterwards in the
+  <a href="/explorer/" target="_blank">block explorer</a>. The pin service runs on the seed node;
+  the same flow works from any terminal — see
+  <a href="https://github.com/saasclawai-org/quartz" target="_blank">quartz-pin-service on GitHub</a>.</p>
+</div>
+<footer>🔮 Quartz testnet demo — machine payments for hobby hardware · <a href="/demos/">more demos</a></footer>
+
+<script>
+const PIN_WALLET = 'QmyidSvoJtg9v4tqqD9oE6FU7JNmBPidmV';
+const FEE_QZ = 10;
+const NODE = location.origin;
+let receiptTimer = null, currentCid = null;
+
+const $ = id => document.getElementById(id);
+
+async function api(path, opts) {
+  const r = await fetch(NODE + path, opts);
+  return {ok: r.ok, status: r.status, data: await r.json().catch(() => ({}))};
+}
+
+function fail(msg) { const e = $('err'); e.style.display = 'block'; e.textContent = '⚠ ' + msg; }
+
+$('go').onclick = () => { const f = $('file').files[0]; if (!f) { fail('pick a file first'); return; } run(f); };
+$('sample').onclick = () => {
+  const blob = new Blob([JSON.stringify({
+    demo: 'pay-to-pin', source: 'web-browser', ts: new Date().toISOString(),
+    note: 'pinned from the quartzchain.net demo'
+  }, null, 2)], {type: 'application/json'});
+  run(blob);
+};
+
+async function run(file) {
+  $('err').style.display = 'none';
+  if (file.size > 65536) { fail('file too large — the demo caps at 64 KB'); return; }
+  $('idle').style.display = 'none';
+  $('flow').style.display = 'block';
+  try {
+    // 1. upload → IPFS (unpinned; the pin is what the fee buys)
+    const r1 = await api('/pin-demo/add', {method: 'POST', body: file});
+    if (!r1.ok) { fail(r1.data.error || 'upload failed (' + r1.status + ')'); $('idle').style.display = 'block'; return; }
+    currentCid = r1.data.cid;
+    $('out-cid').textContent = r1.data.cid + ' · sha256 ' + r1.data.sha256.slice(0, 16) + '…';
+    // 2. post the pin request on-chain (zero-fee carrier)
+    const text = 'm3 sha256:' + r1.data.sha256 + ' ipfs:' + r1.data.cid;
+    const r2 = await api('/api/v1/messages/send', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({from: 'web-demo', to: PIN_WALLET, text})});
+    if (!r2.ok) { fail('pin request rejected: ' + (r2.data.error || r2.status)); return; }
+    $('out-req').textContent = 'msg ' + r2.data.txid + ' · ' + text.slice(0, 46) + '…';
+    $('out-reqstate').textContent = 'queued — confirms with the next mined block';
+    // 3. payment (explicit button — the fee is a real on-chain tx)
+    $('pay').onclick = pay;
+    // 4. watch for the receipt (also covers requests paid earlier)
+    watchReceipt(currentCid);
+    refreshStatus();
+  } catch (e) { fail('network error: ' + e); }
+}
+
+async function pay() {
+  const st = $('out-paystate');
+  $('pay').disabled = true;
+  st.innerHTML = '<span class="dot"></span>signing 10 QZ from the demo faucet…';
+  try {
+    const r = await api('/pin-demo/pay', {method: 'POST'});
+    if (!r.ok) {
+      $('pay').disabled = false;
+      st.innerHTML = '<span class="err">' + (r.data.error || r.status) +
+        '</span> — the request stays queued; any payment to <code>' + PIN_WALLET + '</code> triggers the pin.';
+      return;
+    }
+    st.innerHTML = '✅ <span class="ok">payment sent</span> — tx <code>' + r.data.txid +
+      '</code> · <a href="/explorer/" target="_blank">explorer</a>';
+    if (currentCid) watchReceipt(currentCid);  // receipt usually lands within ~10 s of the payment
+  } catch (e) { st.innerHTML = '<span class="err">' + e + '</span>'; $('pay').disabled = false; }
+}
+
+function watchReceipt(cid) {
+  if (receiptTimer) clearInterval(receiptTimer);
+  const deadline = Date.now() + 6 * 60 * 1000;
+  receiptTimer = setInterval(async () => {
+    try {
+      const d = await api('/api/v1/messages');
+      const hit = (d.data.messages || []).find(m => (m.data_text || '').startsWith('m3r pin ok ' + cid));
+      if (!hit) {
+        if (Date.now() > deadline) {
+          $('out-pinstate').textContent = 'still watching — the request is durable; any later payment pins it';
+          clearInterval(receiptTimer);
+        }
+        return;
+      }
+      clearInterval(receiptTimer);
+      $('out-pinstate').innerHTML = hit.confirmed
+        ? '<span class="ok">✓ pinned &amp; anchored — digest verified against the chain hash</span>'
+        : '<span class="dot"></span>receipt queued (confirms next block)';
+      const rc = $('out-receipt');
+      rc.style.display = 'block';
+      rc.textContent = 'receipt ' + hit.txid + (hit.block ? ' · block ' + hit.block : '') +
+        ' · ' + (hit.data_text || '').slice(0, 60) + '…';
+      $('out-paybox').style.display = 'none';
+      refreshStatus();
+    } catch (e) {}
+  }, 4000);
+}
+
+async function refreshStatus() {
+  try {
+    const r = await api('/pin-demo/pins');
+    if (!r.ok) return;
+    const d = r.data;
+    let html = '<div class="kv"><span><b>wallet</b> <code>' + d.wallet + '</code></span>' +
+      '<span><b>fee</b> ' + d.fee_qz + ' QZ</span>' +
+      '<span><b>queue</b> ' + d.queue + ' waiting</span>' +
+      '<span><b>pins</b> ' + d.pins_total + '</span></div>';
+    (d.pinned || []).forEach(p => {
+      html += '<div class="pin-row">📌 <code>' + p.cid.slice(0, 24) + '…</code> · paid via <code>' +
+        p.pay_tx + '</code> · ' + new Date(p.ts * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC</div>';
+    });
+    $('statusbox').innerHTML = html;
+  } catch (e) {}
+}
+refreshStatus();
+</script>
+</body>
+</html>
