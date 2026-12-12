@@ -1019,6 +1019,31 @@ class QuartzChain:
 
         self.balances = data.get('balances', {})
         self.known_miners = set(bytes.fromhex(m) for m in data.get('known_miners', []))
+        # Rebuild lifetime win counts from the chain (2026-12-12):
+        # blocks_found counts ADOPTED blocks per payout address (coinbase
+        # output[0]) — a scan at load, so restarts no longer reset the
+        # graph's block counts to share-counts-since-boot.
+        try:
+            self.miner_stats = {}
+            for _bi, _b in enumerate(self.blocks):
+                if _bi == 0:
+                    continue  # genesis allocation, not a mined win
+                _txs = getattr(_b, 'transactions', None) or []
+                if not _txs or not getattr(_txs[0], 'outputs', None):
+                    continue
+                _script = _txs[0].outputs[0][1]
+                _addr = _script.decode('utf-8', 'replace') if isinstance(_script, bytes) else str(_script)
+                if not _addr:
+                    continue
+                _k = _addr.encode()[:6].hex()
+                _ts = _b.header.timestamp
+                _st = self.miner_stats.setdefault(_k, {
+                    'address': _addr, 'hashrate': 0, 'blocks_found': 0,
+                    'first_seen': _ts, 'last_submit': _ts})
+                _st['blocks_found'] += 1
+                _st['last_submit'] = max(_st.get('last_submit', 0), _ts)
+        except Exception as _e:
+            print(f"⚠️ miner_stats rebuild skipped: {_e}")
         # Deadlock guard (2026-12-09 freeze): /mining/work serves
         # target_bits == consensus difficulty, so when difficulty outruns the
         # fleet's hashpower, no board can ever submit again — and the per-block
@@ -2062,7 +2087,9 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 }
             self.chain.miner_stats[key]['hashrate'] = hashrate or self.chain.miner_stats[key].get('hashrate', 28)
             self.chain.miner_stats[key]['last_submit'] = time.time()
-            self.chain.miner_stats[key]['blocks_found'] = self.chain.miner_stats[key].get('blocks_found', 0) + 1
+            # blocks_found moved to the ADOPTION success path (2026-12-12):
+            # counting submits made the graph's "blocks" label show share
+            # counts, not real wins (R8kfau displayed 38 with 10 actual wins).
 
             # P1 stage 1 (2026-12-11): verify-only share checking — measure
             # what would pass verification without touching block building.
@@ -2171,6 +2198,19 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                         _sh.update({'source': 'shadow', 'height': _new_h,
                                     'real_bits': _bits_after})
                         _log_adj(_sh)
+                except Exception:
+                    pass
+
+                # blocks_found counts ADOPTED wins only (2026-12-12): the
+                # counter used to increment per submit, so the graph's
+                # "blocks" label showed share counts, not real wins.
+                try:
+                    if miner_addr:
+                        _st = self.chain.miner_stats.setdefault(key, {
+                            'address': miner_addr, 'hashrate': 0,
+                            'blocks_found': 0, 'last_submit': time.time(),
+                            'first_seen': time.time()})
+                        _st['blocks_found'] = _st.get('blocks_found', 0) + 1
                 except Exception:
                     pass
 
