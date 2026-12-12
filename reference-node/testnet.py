@@ -98,7 +98,7 @@ from quartz.crypto import (create_new_wallet, public_key_to_address,
 from quartz.consensus import (
     ConsensusEngine, UTXOSet, UTXO, Mempool,
     validate_transaction, validate_block, apply_block,
-    MAX_BLOCK_TXS, MAX_BLOCK_SIZE, TX_DATA_LIMIT,
+    MAX_BLOCK_TXS, MAX_BLOCK_SIZE, TX_DATA_LIMIT, MIN_RELAY_FEE,
     timelock_enabled, timelock_status,
 )
 
@@ -2357,6 +2357,51 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     outputs=outputs,
                     data=b'faucet',
                 )
+
+                # v2026-12-12: same adaptive fee floor as /send — 1 sat/byte
+                # of the serialized tx; multi-input faucet txs from a
+                # fragmented wallet exceed the flat 1000. The faucet's own
+                # sig covers faddr||to||drip only, so the fee can rise out
+                # of change freely.
+                for _ in range(6):
+                    _need = MIN_RELAY_FEE * len(tx.serialize()) + 50
+                    if _need <= FEE:
+                        break
+                    FEE = _need
+                    # Same top-up-only-if-needed guard as /send — the
+                    # append-then-check pattern burned one UTXO per pass.
+                    if covered < DRIP_SATS + FEE:
+                        _picked = {(u.txid, u.index) for u in selected}
+                        _rest = sorted(
+                            (u for u in futxos
+                             if (u.txid, u.index) not in _picked),
+                            key=lambda u: u.amount, reverse=True)
+                        for u in _rest:
+                            selected.append(u)
+                            covered += u.amount
+                            if covered >= DRIP_SATS + FEE:
+                                break
+                        if covered < DRIP_SATS + FEE:
+                            self.json_error(503, 'Faucet UTXOs too fragmented '
+                                                 'for the min relay fee — needs top-up')
+                            return
+                    change = covered - DRIP_SATS - FEE
+                    outputs = [(DRIP_SATS, address.encode())]
+                    if change > 0:
+                        outputs.append((change, faddr.encode()))
+                    tx = Transaction(
+                        version=1,
+                        inputs=[(u.txid, u.index, sig, fpub) for u in selected],
+                        outputs=outputs,
+                        data=b'faucet',
+                    )
+
+                # Hard invariant: never broadcast an under-fee faucet tx.
+                if MIN_RELAY_FEE * len(tx.serialize()) > FEE:
+                    self.json_error(400, f"fee floor convergence failed "
+                                         f"(size {len(tx.serialize())}, fee {FEE})")
+                    return
+
                 ok_add, reason = self.chain.consensus.mempool.add(tx, utxo_set)
                 if not ok_add:
                     self.json_error(429, f'Faucet tx not accepted ({reason}) - '
@@ -2531,6 +2576,65 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     inputs=[(u.txid, u.index, sig, pub_key) for u in selected],
                     outputs=outputs,
                 )
+
+                # v2026-12-12: fee floor = 1 sat/byte of the SERIALIZED tx
+                # (MIN_RELAY_FEE). The flat 1000 rejected multi-input txs
+                # from fragmented wallets (12-input tx = 1641 bytes →
+                # 1000 < 1641 → min-relay reject). The fee is NOT part of
+                # the signed client message (sig covers from||to||amount
+                # only), so the server may raise it out of change without
+                # breaking signature verification. Measure the built tx,
+                # top up UTXOs if the higher fee needs them, rebuild.
+                for _ in range(6):
+                    _need = MIN_RELAY_FEE * len(tx.serialize()) + 50
+                    if _need <= FEE_SATS:
+                        break
+                    FEE_SATS = _need
+                    # Top up ONLY if the raised fee outgrew covered — the
+                    # naive append-then-check burned one UTXO per iteration
+                    # even when covered already satisfied the threshold
+                    # (v1 spiral: fee chased size, always 79 sats short).
+                    if covered < amount_sats + FEE_SATS:
+                        _picked = {(u.txid, u.index) for u in selected}
+                        _rest = sorted(
+                            (u for u in sender_utxos
+                             if (u.txid, u.index) not in _picked),
+                            key=lambda u: u.amount, reverse=True)
+                        for u in _rest:
+                            selected.append(u)
+                            covered += u.amount
+                            if covered >= amount_sats + FEE_SATS:
+                                break
+                        if covered < amount_sats + FEE_SATS:
+                            self.json_error(400, f"Insufficient UTXOs: "
+                                                 f"{covered / 1e8} QZ < {amount_qz} QZ "
+                                                 f"+ {_need} sat fee (tx size)")
+                            return
+                        if any((u.txid, u.index) in pending_spends for u in selected):
+                            self.json_error(409, "Previous payment is still confirming — "
+                                                 "wait ~30 s for the next block, then try again")
+                            return
+                    change = covered - amount_sats - FEE_SATS
+                    outputs = [(amount_sats, to_addr.encode())]
+                    if change > 0:
+                        outputs.append((change, from_addr.encode()))
+                    tx = Transaction(
+                        version=1,
+                        inputs=[(u.txid, u.index, sig, pub_key) for u in selected],
+                        outputs=outputs,
+                    )
+
+                # Hard invariant: never submit an under-fee tx — if the
+                # rebuild spiral still undershoots (pathological dust),
+                # fail loudly with the real numbers instead of letting the
+                # mempool reject a doomed tx.
+                _final_size = len(tx.serialize())
+                if MIN_RELAY_FEE * _final_size > FEE_SATS:
+                    self.json_error(400, f"fee floor convergence failed: "
+                                         f"size {_final_size} needs "
+                                         f"{MIN_RELAY_FEE * _final_size} sats, "
+                                         f"fee {FEE_SATS}")
+                    return
 
                 # Submit to the consensus mempool — mined in the next block
                 ok, mempool_reason = self.chain.consensus.mempool.add(tx, utxo_set)
