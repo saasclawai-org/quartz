@@ -16,3 +16,9 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 # Console: USB Serial/JTAG primary (native USB port on C3), UART pins secondary
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_ESP_CONSOLE_SECONDARY_UART=y
+
+# OTA rollback (2026-12-13): pending-verify images fall back to the
+# previous slot on reboot unless the app self-confirms. NOT
+# CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK (efuse-locked) — the fleet uses an
+# NVS floor (qz_ota/floor) raised only after self-confirm instead.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

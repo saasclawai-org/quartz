@@ -12,6 +12,7 @@ idf_component_register(
         "quartz_crypto.c"
         "quartz_display.c"
         "quartz_wifi.c"
+        "quartz_ota.c"
         "quartz_puf.c"
         "quartz_wots.c"
         "quartz_pay.c"
@@ -30,7 +31,7 @@ idf_component_register(
         "ed25519-lib/verify.c"
         "ed25519-lib/sha512_mbedtls.c"
     INCLUDE_DIRS "." "ed25519-lib"
-    REQUIRES mbedtls fatfs nvs_flash esp_driver_spi esp_timer esp_event esp_wifi bt esp_adc efuse driver
+    REQUIRES mbedtls fatfs nvs_flash esp_driver_spi esp_timer esp_event esp_wifi bt esp_adc efuse driver app_update esp_partition
 )
 
 # ESP32 (M5Stack) has display+buttons, ESP32-S3 (T3) is headless
@@ -49,4 +50,10 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
     -Wno-unused-variable
     -Wno-unused-function
     -Wno-unused-but-set-variable
+)
+
+# OTA: this chip's key inside the signed manifest's "bins" object
+# (firmware uses "classic" — see quartz_ota.c + tools/ota-release.py)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    QZ_OTA_CHIP_KEY="c3"
 )

@@ -1,13 +1,13 @@
 {
-  "name": "Quartz Miner (app update)",
-  "version": "0.4.22",
+  "name": "Quartz Miner (app update — LEGACY PATH)",
+  "version": "0.5.0",
   "new_install_prompt_erase": false,
   "builds": [
     {
       "chipFamily": "ESP32",
       "parts": [
         {
-          "path": "../../firmware/quartz-app-v08918.bin",
+          "path": "../../downloads/quartz-v08919-classic.bin",
           "offset": 131072
         }
       ]
@@ -16,11 +16,11 @@
       "chipFamily": "ESP32-C3",
       "parts": [
         {
-          "path": "../../downloads/quartz-app-v08917-c3.bin",
+          "path": "../../downloads/quartz-v08918-c3.bin",
           "offset": 131072
         }
       ]
     }
   ],
-  "notes": "0.4.22 (v089.18, classic): entropy-gate boot fix + the v089.15 chip guard + PUF honesty. App-only flash preserves wallet + WiFi."
+  "notes": "0.5.0 (v089.19 classic / v089.18 C3). DEPRECATED since the OTA layout: this writes ota_0 only, but otadata may select ota_1 — boards migrated to the OTA layout should update over WiFi (/api/v1/ota/manifest) instead. Use flash-full.json for the one-time partition migration. App-only flash still works for PRE-migration boards (old single-factory layout)."
 }

@@ -13,6 +13,7 @@
 
 #include "quartz_wifi.h"
 #include "quartz.h"
+#include "quartz_ota.h"   /* v090: work-poll hooks feed the OTA scheduler */
 #include <string.h>
 #include <stdio.h>
 
@@ -662,6 +663,7 @@ int quartz_mining_get_work_for(const char *address, qz_block_template_t *tmpl) {
     int n = http_request("GET", path, NULL, response, sizeof(response));
     if (n <= 0) {
         ESP_LOGW(TAG, "get_work HTTP failed (%d)", n);
+        quartz_ota_note_poll_failed();   /* v090: OTA confirm streak resets */
         return -2;
     }
 
@@ -672,6 +674,11 @@ int quartz_mining_get_work_for(const char *address, qz_block_template_t *tmpl) {
     json_find_int(response, "target_bits", (int *)&tmpl->target_bits);
     json_find_int(response, "height", (int *)&tmpl->height);
     json_find_string(response, "job_id", tmpl->job_id, sizeof(tmpl->job_id));
+
+    /* v090: a healthy work poll = node reachable — OTA scheduler counts
+     * these (checks manifest every 20th; pending-verify images
+     * self-confirm after 5 consecutive). */
+    quartz_ota_note_work_poll();
 
     return 0;
 }

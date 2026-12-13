@@ -1,12 +1,12 @@
 {
   "name": "Quartz Miner",
-  "version": "0.4.23",
+  "version": "0.5.0",
   "builds": [
     {
       "chipFamily": "ESP32",
       "parts": [
         {
-          "path": "../../downloads/quartz-esp32-merged-v08918.bin",
+          "path": "../../downloads/quartz-esp32-merged-v08919.bin",
           "offset": 0
         }
       ]
@@ -24,12 +24,12 @@
       "chipFamily": "ESP32-C3",
       "parts": [
         {
-          "path": "../../downloads/quartz-c3-merged-v08917.bin",
+          "path": "../../downloads/quartz-c3-merged-v08918.bin",
           "offset": 0
         }
       ]
     }
   ],
-  "notes": "0.4.23 (v089.18, classic): entropy-gate boot fix \u2014 the gate now WAITS for a radio instead of self-deleting (fresh/erased boards came up dead: no radio at gate time on classic builds, WiFi deferred for provisioning). Coldcard defense preserved (keys only after radio active + warm). C3 unchanged (v089.17).",
+  "notes": "0.5.0 (v089.19 classic / v089.18 C3): SIGNED-MANIFEST OTA LAYOUT. New partition table (ota_0/ota_1 + otadata) + OTA updater + bootloader rollback. This is the ONE-TIME migration flash (full image, 0x0); wallets in the quartz NVS partition are NOT touched (image ends before 0x380000). After migration, boards self-update over WiFi from their node's /api/v1/ota/manifest.",
   "new_install_prompt_erase": false
 }

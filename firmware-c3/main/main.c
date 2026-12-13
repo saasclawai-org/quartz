@@ -14,6 +14,7 @@
 #include "quartz_wallet.h"
 #include "quartz_display.h"
 #include "quartz_wifi.h"
+#include "quartz_ota.h"
 #include "quartz_puf.h"
 #include "quartz_pay.h"
 #include "quartz_agent.h"
@@ -1339,6 +1340,13 @@ void app_main(void) {
 
     /* Initialize NVS */
     init_nvs();
+
+    /* v090: OTA updater — background task; checks the signed manifest on
+     * boot + every 20th work poll. Waits for WiFi itself, verifies the
+     * Ed25519 signature + sha256 + NVS version floor, writes the
+     * inactive slot, reboots. Self-confirms after 5 healthy work polls
+     * (else bootloader rollback). */
+    quartz_ota_start();
 
     /* Initialize display FIRST so we can show portal/splash */
     /* Initialize display (skip on headless boards like LilyGO T3) */

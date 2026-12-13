@@ -20,3 +20,6 @@ firmware/build-s3/
 *.log
 reference-node/testnet-data/
 reference-node/testnet-data*
+
+# OTA release signing key (NEVER commit the private half)
+tools/ota-release-key.priv

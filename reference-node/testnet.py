@@ -2332,6 +2332,12 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 'live': live,
             })
 
+        elif path == '/api/v1/ota/manifest':
+            self._ota_serve_manifest()
+
+        elif path.startswith('/api/v1/ota/bins/'):
+            self._ota_serve_bin(path[len('/api/v1/ota/bins/'):])
+
         else:
             self.json_error(404, "Not found")
 
@@ -3385,6 +3391,57 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
         self.send_header('Access-Control-Allow-Headers', 'Content-Type')
         self.send_header('Access-Control-Max-Age', '86400')
         self.end_headers()
+
+    # ------------------------------------------------------------------
+    # OTA firmware distribution (2026-12-13, signed-manifest OTA).
+    #
+    # Every node serves its OWN copies of the signed manifest + firmware
+    # bins from DATA_DIR/ota/ — LAN farms keep working airgapped, no CDN
+    # dependency. Files are produced and signed by tools/ota-release.py
+    # and served VERBATIM (never generated at serve time): the bytes a
+    # board downloads are exactly the bytes the release key signed.
+    # NOTE: deliberately NOT in RELAY_PREFIXES — each node serves its own
+    # copies; forwarding OTA traffic upstream would defeat that.
+    # ------------------------------------------------------------------
+    _OTA_BIN_ALLOWED = set(
+        'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-')
+
+    def _ota_serve_manifest(self):
+        p = os.path.join(DATA_DIR, 'ota', 'manifest.json')
+        try:
+            with open(p, 'rb') as f:
+                data = f.read()
+        except OSError:
+            self.json_error(404, "No OTA manifest published on this node")
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _ota_serve_bin(self, fname):
+        # Strict name allowlist — the release tool controls bin names, so
+        # anything that even smells like traversal is rejected outright.
+        if (not fname or fname in ('.', '..') or '/' in fname or '\\' in fname
+                or len(fname) > 64
+                or not all(c in self._OTA_BIN_ALLOWED for c in fname)):
+            self.json_error(400, "Bad OTA bin name")
+            return
+        p = os.path.join(DATA_DIR, 'ota', fname)
+        try:
+            with open(p, 'rb') as f:
+                data = f.read()
+        except OSError:
+            self.json_error(404, "OTA bin not found")
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/octet-stream')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def log_message(self, format, *args):
         pass  # suppress default logging
