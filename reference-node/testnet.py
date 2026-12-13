@@ -130,6 +130,11 @@ from quartz.consensus import (
     timelock_enabled, timelock_status,
 )
 
+# 2026-12-13 storage port: SQLite persistence lane (QUARTZ_STORAGE=sqlite)
+from quartz.sqlite_store import (
+    SQLiteChainStore, LazyBlockList, tx_from_disk_dict,
+)
+
 # Override difficulty for fast testnet blocks (real network uses 20)
 import quartz.blockchain as _bc
 _bc.DIFFICULTY_BITS = 12
@@ -163,6 +168,23 @@ def _log_adj(ev):
             f.write(json.dumps(ev) + '\n')
     except Exception:
         pass
+
+
+def _miner_key_out(k):
+    """miner_last_mined keys are 6-byte miner_ids — JSON-safe hex for the
+    sqlite meta table (the json lane never persisted this dict)."""
+    return k.hex() if isinstance(k, (bytes, bytearray)) else k
+
+
+def _miner_key_in(k):
+    """Inverse of _miner_key_out: 12-hex strings restore as the original
+    bytes miner_id; anything else passes through unchanged."""
+    try:
+        if isinstance(k, str) and len(k) == 12:
+            return bytes.fromhex(k)
+    except ValueError:
+        pass
+    return k
 
 
 def _shadow_work_rate(chain):
@@ -354,10 +376,32 @@ def _block_to_disk_dict(block: Block) -> dict:
 
 
 class QuartzChain:
-    """Simple in-memory blockchain with persistence."""
+    """Blockchain with persistence (chain.json or chain.db)."""
 
     def __init__(self):
-        self.blocks = []
+        # 2026-12-13 storage port — QUARTZ_STORAGE picks the persistence
+        # lane:
+        #   json   (default) legacy chain.json full rewrite — unchanged
+        #   sqlite         chain.db — blocks written through on every
+        #                  acceptance, small state dumped on the same
+        #                  save() cadence, blocks served to RAM on demand
+        #                  via LazyBlockList (the Pi RSS win)
+        # chain.json is never modified or removed in sqlite mode — it
+        # remains the one-env-var rollback lane.
+        self._storage_mode = (os.environ.get('QUARTZ_STORAGE', 'json')
+                              .strip().lower() or 'json')
+        if self._storage_mode not in ('json', 'sqlite'):
+            raise SystemExit("QUARTZ_STORAGE must be 'json' or 'sqlite' "
+                             f"(got {self._storage_mode!r})")
+        self._db_path = os.path.join(DATA_DIR, 'chain.db')
+        self._db_existed = os.path.exists(self._db_path)  # BEFORE open —
+        # _init_sqlite_store creates the file, and the existed-check below
+        # must see the PRE-boot state (empty db = fresh chain, not a load)
+        if self._storage_mode == 'sqlite':
+            self._init_sqlite_store()
+            self.blocks = LazyBlockList(self._store)
+        else:
+            self.blocks = []
         self.mempool = []
         self._save_lock = threading.Lock()  # mining thread + HTTP threads race otherwise
         # 2026-12-13 cadence/adoption-integrity fix: one lock guarding BOTH
@@ -416,7 +460,8 @@ class QuartzChain:
         # Load or create chain (record whether this is an existing chain:
         # a mid-chain covenant activation must lock only NEW founder
         # coins, never historical ones)
-        _chain_existed = os.path.exists(CHAIN_FILE)
+        _chain_existed = os.path.exists(CHAIN_FILE) or (
+            self._storage_mode == 'sqlite' and self._db_existed)
         if _chain_existed:
             self.load()
         else:
@@ -468,6 +513,34 @@ class QuartzChain:
         # Sync legacy mempool to consensus mempool
         for tx in self.mempool:
             self.consensus.mempool.add(tx, self.consensus.utxo_set)
+
+    def _init_sqlite_store(self):
+        """Open chain.db; auto-migrate chain.json when present (fresh flip
+        or pi-bundle bootstrap). Migration runs into a temp DB and is
+        swapped in atomically — a crash mid-migration leaves chain.json
+        untouched and chain.db absent, and the next boot just retries.
+        chain.json itself is NEVER modified or removed (rollback lane)."""
+        migrated = False
+        if (not os.path.exists(self._db_path)
+                and os.path.exists(CHAIN_FILE)):
+            _t0 = time.time()
+            with open(CHAIN_FILE) as f:
+                _data = json.load(f)
+            _tmp = SQLiteChainStore(self._db_path + '.migrating')
+            try:
+                _n = _tmp.import_snapshot(_data)
+                _tmp.checkpoint()
+            finally:
+                _tmp.close()
+            os.replace(self._db_path + '.migrating', self._db_path)
+            migrated = True
+            print(f"🗄️  Migrated chain.json → chain.db: {_n} blocks in "
+                  f"{time.time() - _t0:.1f}s (chain.json kept as rollback lane)",
+                  flush=True)
+        self._store = SQLiteChainStore(self._db_path)
+        if migrated:
+            print(f"🗄️  chain.db: {os.path.getsize(self._db_path) / 1e6:.1f} MB "
+                  f"on disk, {self._store.block_count} blocks", flush=True)
 
     def mine_genesis(self):
         """Mine the genesis block."""
@@ -924,7 +997,17 @@ class QuartzChain:
             self._save_sync()
 
     def _save_sync(self):
-        """Serialize + atomically write chain.json (the slow part)."""
+        """Persist the chain state (the slow part).
+
+        json lane: serialize + atomically write chain.json (unchanged).
+        sqlite lane: blocks were already written through inside
+        LazyBlockList.append (one WAL commit per accepted block); this
+        dumps the small state tables (balances / UTXOs / mempool / meta)
+        in one transaction on the same save() cadence chain.json had.
+        """
+        if self._storage_mode == 'sqlite':
+            self._save_sync_sqlite()
+            return
         data = {
             "blocks": [
                 {
@@ -996,6 +1079,26 @@ class QuartzChain:
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, CHAIN_FILE)  # atomic: readers never see a partial file
+
+    def _save_sync_sqlite(self):
+        """sqlite lane state dump (blocks ride LazyBlockList.append)."""
+        utxo_set = None
+        if hasattr(self, 'consensus'):
+            utxo_set = getattr(self.consensus, 'utxo_set', None)
+        _mlm = {_miner_key_out(k): v
+                for k, v in getattr(self, 'miner_last_mined', {}).items()}
+        with self._save_lock:
+            self._store.dump_state(
+                balances=self.balances,
+                known_miners=[m.hex() for m in self.known_miners],
+                current_difficulty=self.current_difficulty,
+                synthetic_utxos=getattr(self, 'synthetic_utxos', []),
+                pending_msgs=getattr(self, '_pending_msgs', []),
+                mempool=self.mempool,
+                utxo_set=utxo_set,
+                miner_last_mined=_mlm,
+                node_registry=getattr(self, 'node_registry', None),
+            )
 
     def save_pending_msgs(self):
         """Persist pending messages only (small, fast — safe to call per POST).
@@ -1076,8 +1179,45 @@ class QuartzChain:
             self.save()
         return applied, None
 
+    def _rebuild_coinbase_wins(self):
+        """Rebuild lifetime win counts from the chain (2026-12-12):
+        blocks_found counts ADOPTED blocks per payout address (coinbase
+        output[0]) — a scan at load, so restarts no longer reset the
+        graph's block counts to share-counts-since-boot.
+        (2026-12-13 FIX: this used to write into miner_stats itself — on
+        standby/gateway nodes that sync foreign blocks, every coinbase
+        address in the synced chain became a fake "active miner" with
+        last_submit = block timestamp, so the beacon claimed the whole
+        fleet. Win history now lives in coinbase_wins (chain truth,
+        joined into miners/active for blocks_found); miner_stats stays
+        strictly transport-derived: who actually polls/submits THIS node.)
+        Shared by the json and sqlite load paths — in sqlite mode the
+        scan streams from the DB via LazyBlockList.__iter__.
+        """
+        self.coinbase_wins = {}
+        for _bi, _b in enumerate(self.blocks):
+            if _bi == 0:
+                continue  # genesis allocation, not a mined win
+            _txs = getattr(_b, 'transactions', None) or []
+            if not _txs or not getattr(_txs[0], 'outputs', None):
+                continue
+            _script = _txs[0].outputs[0][1]
+            _addr = _script.decode('utf-8', 'replace') if isinstance(_script, bytes) else str(_script)
+            if not _addr:
+                continue
+            _k = _addr.encode()[:6].hex()
+            _ts = _b.header.timestamp
+            _st = self.coinbase_wins.setdefault(_k, {
+                'address': _addr, 'hashrate': 0, 'blocks_found': 0,
+                'first_seen': _ts, 'last_submit': _ts})
+            _st['blocks_found'] += 1
+            _st['last_submit'] = max(_st.get('last_submit', 0), _ts)
+
     def load(self):
         """Load chain from disk."""
+        if self._storage_mode == 'sqlite':
+            self._load_sqlite()
+            return
         with open(CHAIN_FILE) as f:
             data = json.load(f)
 
@@ -1086,36 +1226,10 @@ class QuartzChain:
 
         self.balances = data.get('balances', {})
         self.known_miners = set(bytes.fromhex(m) for m in data.get('known_miners', []))
-        # Rebuild lifetime win counts from the chain (2026-12-12):
-        # blocks_found counts ADOPTED blocks per payout address (coinbase
-        # output[0]) — a scan at load, so restarts no longer reset the
-        # graph's block counts to share-counts-since-boot.
-        # (2026-12-13 FIX: this used to write into miner_stats itself — on
-        # standby/gateway nodes that sync foreign blocks, every coinbase
-        # address in the synced chain became a fake "active miner" with
-        # last_submit = block timestamp, so the beacon claimed the whole
-        # fleet. Win history now lives in coinbase_wins (chain truth,
-        # joined into miners/active for blocks_found); miner_stats stays
-        # strictly transport-derived: who actually polls/submits THIS node.)
-        self.coinbase_wins = {}
+        # Rebuild lifetime win counts from the chain — see
+        # _rebuild_coinbase_wins() (shared with the sqlite load path).
         try:
-            for _bi, _b in enumerate(self.blocks):
-                if _bi == 0:
-                    continue  # genesis allocation, not a mined win
-                _txs = getattr(_b, 'transactions', None) or []
-                if not _txs or not getattr(_txs[0], 'outputs', None):
-                    continue
-                _script = _txs[0].outputs[0][1]
-                _addr = _script.decode('utf-8', 'replace') if isinstance(_script, bytes) else str(_script)
-                if not _addr:
-                    continue
-                _k = _addr.encode()[:6].hex()
-                _ts = _b.header.timestamp
-                _st = self.coinbase_wins.setdefault(_k, {
-                    'address': _addr, 'hashrate': 0, 'blocks_found': 0,
-                    'first_seen': _ts, 'last_submit': _ts})
-                _st['blocks_found'] += 1
-                _st['last_submit'] = max(_st.get('last_submit', 0), _ts)
+            self._rebuild_coinbase_wins()
         except Exception as _e:
             print(f"⚠️ coinbase_wins rebuild skipped: {_e}")
         # Deadlock guard (2026-12-09 freeze): /mining/work serves
@@ -1178,6 +1292,65 @@ class QuartzChain:
             ))
 
         print(f"📦 Loaded {len(self.blocks)} blocks from disk (difficulty: {self.current_difficulty}, mempool: {len(self.mempool)} txs)")
+
+    def _load_sqlite(self):
+        """Restore state from chain.db (sqlite storage lane).
+
+        Blocks are NOT materialized — LazyBlockList serves them from the
+        DB on demand (that is the RSS win); the full-chain coinbase_wins
+        scan below streams through LazyBlockList.__iter__. State semantics
+        mirror the json lane exactly: pending_msgs.json stays
+        authoritative for messages, the boot-clamp/boot-restore difficulty
+        policy is identical.
+        """
+        st = self._store.load_state()
+
+        self.balances = st['balances']
+        self.known_miners = set(bytes.fromhex(m) for m in st['known_miners'])
+        try:
+            self._rebuild_coinbase_wins()
+        except Exception as _e:
+            print(f"⚠️ coinbase_wins rebuild skipped: {_e}")
+        # Same difficulty policy as the json lane (freeze-guard history:
+        # stored value restored under QUARTZ_PEERS, fleet-reachable clamp
+        # otherwise).
+        _stored_diff = st.get('current_difficulty')
+        if os.environ.get('QUARTZ_PEERS'):
+            self.current_difficulty = int(_stored_diff or 13)
+            _log_adj({'source': 'boot-restore', 'height': len(self.blocks) - 1,
+                      'stored_bits': _stored_diff, 'bits': self.current_difficulty})
+        else:
+            self.current_difficulty = 13
+            _log_adj({'source': 'boot-clamp', 'height': len(self.blocks) - 1,
+                      'stored_bits': _stored_diff, 'bits': self.current_difficulty})
+        self.synthetic_utxos = st.get('synthetic_utxos', [])
+        # pending_msgs.json is authoritative (written on every message POST);
+        # the DB's meta copy is the fallback (chain.json's role in the json lane).
+        if os.path.exists(PENDING_MSGS_FILE):
+            try:
+                with open(PENDING_MSGS_FILE) as f:
+                    self._pending_msgs = json.load(f).get('pending_msgs', [])
+            except (json.JSONDecodeError, OSError):
+                self._pending_msgs = st.get('pending_msgs', [])
+        else:
+            self._pending_msgs = st.get('pending_msgs', [])
+
+        # Restore mempool (legacy view; synced into consensus.mempool post-init)
+        self.mempool = []
+        for td in st.get('mempool_txs', []):
+            self.mempool.append(tx_from_disk_dict(td))
+
+        # sqlite-only durability extras (json lane resets these at boot):
+        # miner_last_mined keys may be bytes (miner_id) — stored hex-safe.
+        self.miner_last_mined = {
+            _miner_key_in(k): v
+            for k, v in (st.get('miner_last_mined') or {}).items()}
+        if st.get('node_registry') is not None and not os.path.exists(NODES_FILE):
+            self.node_registry = st['node_registry']
+
+        print(f"📦 Loaded {len(self.blocks)} blocks from disk "
+              f"(difficulty: {self.current_difficulty}, "
+              f"mempool: {len(self.mempool)} txs) [sqlite: {self._db_path}]")
 
 
 # Genesis pre-allocation for faucet
@@ -1452,10 +1625,17 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
 
         elif path == '/api/v1/snapshot':
             # Full chain file for standby nodes (always current — read from
-            # the live chain's persistence path, no copy/cron needed)
+            # the live chain's persistence path, no copy/cron needed).
+            # sqlite lane: export from chain.db in the SAME JSON shape
+            # (same key order as the chain.json writer) — the Pi must not
+            # notice the switch.
             try:
-                with open(CHAIN_FILE, 'rb') as f:
-                    data = f.read()
+                if getattr(self.chain, '_storage_mode', 'json') == 'sqlite':
+                    data = json.dumps(self.chain._store.export_snapshot(),
+                                      indent=2).encode()
+                else:
+                    with open(CHAIN_FILE, 'rb') as f:
+                        data = f.read()
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(data)))
@@ -3458,6 +3638,38 @@ def _snapshot_resync(peer, local_height):
     blocks = data.get('blocks')
     if not (isinstance(blocks, list) and len(blocks) > local_height):
         return None
+    if getattr(QuartzAPIHandler.chain, '_storage_mode', 'json') == 'sqlite':
+        # sqlite lane: import into a fresh temp DB, then swap files
+        # atomically and hot-swap the chain. The live DB is untouched
+        # until the import has fully succeeded — a failed resync is a
+        # no-op (json lane archives + restores the file for the same
+        # guarantee).
+        _old_chain = QuartzAPIHandler.chain
+        db_path = _old_chain._db_path
+        tmp_db = db_path + '.sync'
+        for _suffix in ('', '-wal', '-shm'):
+            try:
+                os.remove(tmp_db + _suffix)
+            except OSError:
+                pass
+        _tmp_store = SQLiteChainStore(tmp_db)
+        try:
+            _tmp_store.import_snapshot(data)
+            _tmp_store.checkpoint()
+        finally:
+            _tmp_store.close()
+        _old_chain._store.close()
+        for _suffix in ('-wal', '-shm'):
+            try:
+                os.remove(db_path + _suffix)
+            except OSError:
+                pass
+        os.replace(tmp_db, db_path)  # atomic swap: chain.db is never partial
+        new_chain = QuartzChain()  # rebuild state from the new db
+        if len(new_chain.blocks) <= local_height:
+            return None
+        QuartzAPIHandler.chain = new_chain  # hot-swap
+        return len(new_chain.blocks)
     tmp = CHAIN_FILE + '.sync'
     with open(tmp, 'wb') as f:
         f.write(raw)
@@ -3531,6 +3743,29 @@ def standby_sync():
             # snapshot from scratch. Peers on the same genesis are unaffected.
             our_genesis = chain.blocks[0].header.hash.hex() if chain.blocks else None
             if best_genesis and our_genesis and best_genesis != our_genesis:
+                if getattr(chain, '_storage_mode', 'json') == 'sqlite':
+                    # sqlite lane: the snapshot import replaces chain.db in
+                    # place (no pre-move needed — a failed resync leaves the
+                    # live db untouched). A checkpoint-copy of the stale db
+                    # is kept for forensics.
+                    import shutil as _shutil
+                    try:
+                        chain._store.checkpoint()
+                        _stale = chain._db_path + f'.stale-{int(time.time())}'
+                        _shutil.copyfile(chain._db_path, _stale)
+                        end = _snapshot_resync(best_peer, 0)
+                        if not end:
+                            raise RuntimeError("snapshot not ahead after wipe")
+                        print(f"🌐 Genesis mismatch — followed reset chain "
+                              f"(old db archived as {os.path.basename(_stale)}): "
+                              f"0 → {end} from {best_peer}", flush=True)
+                        time.sleep(interval)
+                        continue
+                    except Exception as e:
+                        print(f"⚠️ genesis follow failed ({type(e).__name__}: {e}) — "
+                              f"keeping local chain, retrying next poll", flush=True)
+                        time.sleep(interval)
+                        continue
                 stale = CHAIN_FILE + f'.stale-{int(time.time())}'
                 try:
                     os.replace(CHAIN_FILE, stale)

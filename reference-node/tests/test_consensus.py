@@ -573,7 +573,10 @@ class TestConsensusEngine:
         assert not ok  # does not become active
         assert "less work" in reason
         assert engine.height == 1  # still on fork A
-        assert b1.header.hash in engine._block_index  # but stored
+        # but stored (2026-12-13 sqlite port: main-chain blocks are keyed
+        # hash→height, fork/orphans keep strong refs — resolution is the
+        # semantic invariant either way)
+        assert engine._resolve_known_block(b1.header.hash) is not None
 
         b2 = self._mine_on(b1, 2)
         ok, reason = engine.accept_block(b2)

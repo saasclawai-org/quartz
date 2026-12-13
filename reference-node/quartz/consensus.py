@@ -948,19 +948,25 @@ class ConsensusEngine:
         self._orphan_blocks: Dict[bytes, List[Block]] = {}  # prev_hash → orphans
 
         # Fork-tracking structures:
-        # _block_index: every known valid block (main chain + forks), by hash
+        # _block_index: every known fork/orphan block (strong refs — these
+        #               exist only in memory), by hash
+        # _main_height: active-chain blocks keyed hash→height (sqlite lane:
+        #               resolved through the lazy list instead of pinning)
         # _children: parent hash → list of child hashes (fork tree)
         # _undo_log: block hash → [UTXO] spent while applying that block
         self._block_index: Dict[bytes, Block] = {}
+        self._main_height: Dict[bytes, int] = {}
         self._children: Dict[bytes, List[bytes]] = {}
         self._undo_log: Dict[bytes, List[UTXO]] = {}
 
         # Build UTXO set from existing blocks (if they have txs)
         self._rebuild_utxo_set()
 
-        # Index existing chain
-        for b in self.blocks:
-            self._index_block(b)
+        # Index existing chain (height-keyed — the sqlite lane must not
+        # pin every Block in RAM; fork-tree lookups resolve through the
+        # lazy list)
+        for _h, _b in enumerate(self.blocks):
+            self._index_main_chain(_b, _h)
 
     def _rebuild_utxo_set(self):
         """Rebuild UTXO set from all blocks in chain."""
@@ -1094,9 +1100,9 @@ class ConsensusEngine:
                         self.current_difficulty, self.blocks, self.block_time
                     )
 
-            # Add to chain + index
+            # Add to chain + index (height-keyed main-chain entry)
             self.blocks.append(block)
-            self._index_block(block)
+            self._index_main_chain(block, height)
 
             # Process orphans that might connect now
             self._process_orphans()
@@ -1110,12 +1116,62 @@ class ConsensusEngine:
         return self._handle_fork(block)
 
     def _index_block(self, block: Block):
-        """Add a block to the fork-tree index."""
+        """Add a block to the fork-tree index (strong ref — fork/orphan
+        blocks live only in memory). Main-chain blocks are height-keyed
+        instead (see _index_main_chain) so the sqlite storage lane doesn't
+        pin the whole chain in RAM."""
         h = block.header.hash
-        if h in self._block_index:
+        if h in self._block_index or h in self._main_height:
             return
         self._block_index[h] = block
         self._children.setdefault(block.header.prev_block_hash, []).append(h)
+
+    def _index_main_chain(self, block: Block, height: int):
+        """Height-key a main-chain block (2026-12-13 sqlite storage port).
+
+        The old fork-tree index stored hash→Block for EVERY block, pinning
+        the whole chain in RAM and defeating LazyBlockList (a Pi Zero 2 W
+        would still hold all ~7k blocks). Main-chain blocks are now keyed
+        hash→height and resolved through the lazy list (DB-backed) on the
+        two fork-tree lookup sites; fork/orphan blocks keep their strong
+        refs (they exist only in memory). Consensus semantics unchanged:
+        same blocks resolve, same fork handling — the height invariant
+        (hash→height holds only while that block sits at that height on
+        the active chain) is maintained by every mutation path: Path-A
+        append, reorg pop (entry pinned + removed), reorg apply, rollback
+        (rebuilt from the snapshot).
+        """
+        h = block.header.hash
+        self._main_height[h] = height
+        self._children.setdefault(block.header.prev_block_hash, []).append(h)
+        # promoted from fork/orphan storage (reorg-applied branch blocks):
+        # the strong ref is no longer needed
+        self._block_index.pop(h, None)
+
+    def _pin_fork_block(self, block: Block):
+        """Keep an un-main-chained block (reorg-popped) strongly reachable
+        for the fork tree — mirrors the old index behavior where popped
+        blocks stayed indexed and forks of abandoned chains could still
+        attach."""
+        self._block_index.setdefault(block.header.hash, block)
+        self._main_height.pop(block.header.hash, None)
+
+    def _resolve_known_block(self, block_hash: bytes) -> Optional[Block]:
+        """Fork-tree resolution: strong refs (fork/orphan/popped blocks)
+        first, then main-chain blocks through the lazy list."""
+        blk = self._block_index.get(block_hash)
+        if blk is not None:
+            return blk
+        height = self._main_height.get(block_hash)
+        if height is not None:
+            try:
+                blk = self.blocks[height]
+            except IndexError:
+                return None
+            if blk is not None and blk.header.hash == block_hash:
+                return blk
+            return None  # invariant breach — treat as unknown
+        return None
 
     def _handle_fork(self, block: Block) -> Tuple[bool, str]:
         """
@@ -1129,13 +1185,13 @@ class ConsensusEngine:
         """
         prev_hash = block.header.prev_block_hash
 
-        if prev_hash not in self._block_index:
+        parent = self._resolve_known_block(prev_hash)
+        if parent is None:
             self._orphan_blocks.setdefault(prev_hash, []).append(block)
             return (False, "orphan — parent not found")
 
         # Structural sanity for fork blocks (PoW, size, merkle, tx rules).
         # Stateful checks happen during reorg application.
-        parent = self._block_index[prev_hash]
         is_valid, reason, _ = self._validate_fork_block(block, parent)
         if not is_valid:
             return (False, reason)
@@ -1148,7 +1204,7 @@ class ConsensusEngine:
         cursor = block
         while True:
             parent_hash = cursor.header.prev_block_hash
-            parent_block = self._block_index.get(parent_hash)
+            parent_block = self._resolve_known_block(parent_hash)
             if parent_block is None:
                 return (False, "broken branch")
             on_active = any(b.header.hash == parent_hash for b in self.blocks[-MAX_REORG_DEPTH:])
@@ -1240,6 +1296,8 @@ class ConsensusEngine:
             self.balances.clear()
             self.balances.update(balances_snap)
             self.blocks[:] = old_blocks
+            self._main_height = {blk.header.hash: i
+                                 for i, blk in enumerate(old_blocks)}
             self._undo_log.clear()
             self._undo_log.update(old_undo)
             logger.error(f"Reorg rolled back: {reason}")
@@ -1249,6 +1307,9 @@ class ConsensusEngine:
         undone_txs = []
         while len(self.blocks) - 1 > fork_index:
             b = self.blocks.pop()
+            # no longer main-chain — keep it strongly reachable for the
+            # fork tree (forks of the abandoned chain can still attach)
+            self._pin_fork_block(b)
             spent = self._undo_log.pop(b.header.hash, [])
             undone_txs.extend(undo_block(b, self.utxo_set, spent))
             # Legacy balances: reverse transfer effects only (coinbase is
@@ -1286,6 +1347,7 @@ class ConsensusEngine:
             self.mempool.remove_batch(confirmed)
             self._update_balances(b, height, spent_utxos=spent_log)
             self.blocks.append(b)
+            self._index_main_chain(b, height)
 
         # 3. Return undone txs to the mempool
         for tx in undone_txs:
