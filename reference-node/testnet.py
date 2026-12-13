@@ -1023,6 +1023,30 @@ class QuartzChain:
             self.balances = self.consensus.balances
             self.mempool = [t for t in self.mempool
                             if t.txid not in {x.txid for x in block.transactions}]
+            # coinbase_wins: chain-truth win counts — incremented for ANY
+            # applied block, local or synced-from-peer (the payout address
+            # is in the coinbase, on-chain verifiable). Keeps blocks_found
+            # on standby/gateway nodes current between restarts without
+            # touching transport-derived miner_stats (2026-12-13).
+            try:
+                _txs = getattr(block, 'transactions', None) or []
+                if _txs and getattr(_txs[0], 'outputs', None):
+                    _script = _txs[0].outputs[0][1]
+                    _addr = (_script.decode('utf-8', 'replace')
+                             if isinstance(_script, bytes) else str(_script))
+                    if _addr:
+                        if not hasattr(self, 'coinbase_wins'):
+                            self.coinbase_wins = {}
+                        _wk = _addr.encode()[:6].hex()
+                        _w = self.coinbase_wins.setdefault(_wk, {
+                            'address': _addr, 'hashrate': 0, 'blocks_found': 0,
+                            'first_seen': block.header.timestamp,
+                            'last_submit': block.header.timestamp})
+                        _w['blocks_found'] += 1
+                        _w['last_submit'] = max(_w.get('last_submit', 0),
+                                                block.header.timestamp)
+            except Exception:
+                pass
             applied += 1
         if state:
             if 'balances' in state:
@@ -1051,8 +1075,15 @@ class QuartzChain:
         # blocks_found counts ADOPTED blocks per payout address (coinbase
         # output[0]) — a scan at load, so restarts no longer reset the
         # graph's block counts to share-counts-since-boot.
+        # (2026-12-13 FIX: this used to write into miner_stats itself — on
+        # standby/gateway nodes that sync foreign blocks, every coinbase
+        # address in the synced chain became a fake "active miner" with
+        # last_submit = block timestamp, so the beacon claimed the whole
+        # fleet. Win history now lives in coinbase_wins (chain truth,
+        # joined into miners/active for blocks_found); miner_stats stays
+        # strictly transport-derived: who actually polls/submits THIS node.)
+        self.coinbase_wins = {}
         try:
-            self.miner_stats = {}
             for _bi, _b in enumerate(self.blocks):
                 if _bi == 0:
                     continue  # genesis allocation, not a mined win
@@ -1065,13 +1096,13 @@ class QuartzChain:
                     continue
                 _k = _addr.encode()[:6].hex()
                 _ts = _b.header.timestamp
-                _st = self.miner_stats.setdefault(_k, {
+                _st = self.coinbase_wins.setdefault(_k, {
                     'address': _addr, 'hashrate': 0, 'blocks_found': 0,
                     'first_seen': _ts, 'last_submit': _ts})
                 _st['blocks_found'] += 1
                 _st['last_submit'] = max(_st.get('last_submit', 0), _ts)
         except Exception as _e:
-            print(f"⚠️ miner_stats rebuild skipped: {_e}")
+            print(f"⚠️ coinbase_wins rebuild skipped: {_e}")
         # Deadlock guard (2026-12-09 freeze): /mining/work serves
         # target_bits == consensus difficulty, so when difficulty outruns the
         # fleet's hashpower, no board can ever submit again — and the per-block
@@ -1290,19 +1321,30 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
     # Read/explorer endpoints keep being served from the local synced chain.
     # NOTE: mining/work + mining/submit are handled hybrid (relay-first,
     # local fallback) inside their handlers — see _try_forward.
+    # (2026-12-13 FIX: '/api/v1/mine' used to ride this PREFIX list, and
+    # startswith('/api/v1/mine') also swallowed /api/v1/mining/* and
+    # /api/v1/miners/* — gateways blind-forwarded work polls AND submits
+    # (the hybrid local-fallback handlers below were dead code), and
+    # /api/v1/miners/active served the UPSTREAM's fleet list verbatim,
+    # which the node beacon then claimed as its own miners. That mis-drew
+    # the whole network graph: every board looked connected to every
+    # gateway. '/api/v1/mine' is exact-match only now.)
     RELAY_PREFIXES = (
         '/api/v1/messages/send',  # POST — pending-message state
         '/api/v1/faucet',         # POST — creates a transaction
         '/api/v1/send',           # POST — creates a transaction
-        '/api/v1/mine',           # POST — demo block trigger
         '/api/v1/agent/decide',   # POST — LLM demo
         '/api/v1/inference/',     # all inference endpoints
+    )
+    RELAY_EXACT = (
+        '/api/v1/mine',           # POST — demo block trigger (exact only)
     )
 
     def _should_relay(self, path):
         return (self.relay_url
-                and any(path == p or path.startswith(p)
-                        for p in self.RELAY_PREFIXES))
+                and (path in self.RELAY_EXACT
+                     or any(path == p or path.startswith(p)
+                            for p in self.RELAY_PREFIXES)))
 
     def _do_forward(self, method, data=None):
         """Forward this request to the upstream node, stream its answer
@@ -1530,6 +1572,32 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 self.json_error(400, "Invalid block height")
 
         elif path == '/api/v1/mining/work':
+            # Track the polling miner FIRST (2026-12-13): this is the node's
+            # transport truth — "who mines through me". It must run even when
+            # the poll is then relayed upstream (the tracking used to sit
+            # after the relay return, so gateways never recorded their LAN
+            # fleet and the beacon couldn't describe it honestly).
+            qs = parse_qs(parsed.query)
+            miner_addr = qs.get('address', [''])[0]
+            hashrate = int(qs.get('hashrate', ['0'])[0])
+            if miner_addr:
+                miner_id = miner_addr.encode()[:6]
+                key = miner_id.hex()
+                if not hasattr(self.chain, 'miner_stats'):
+                    self.chain.miner_stats = {}
+                if key not in self.chain.miner_stats:
+                    self.chain.miner_stats[key] = {
+                        'address': miner_addr,
+                        'hashrate': hashrate or 28,
+                        'blocks_found': 0,
+                        'last_submit': time.time(),
+                        'first_seen': time.time(),
+                    }
+                else:
+                    self.chain.miner_stats[key]['last_submit'] = time.time()
+                    if hashrate:
+                        self.chain.miner_stats[key]['hashrate'] = hashrate
+
             # Hybrid: prefer work from the upstream tip (strongest chain);
             # if the upstream is unreachable, serve a template from OUR
             # synced tip — the miner keeps working through an outage.
@@ -1576,29 +1644,6 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             height = len(self.chain.blocks)
             prev_block = self.chain.blocks[-1]
             miner_reward = get_miner_reward(height)
-
-            # Track miner from query params or header
-            qs = parse_qs(parsed.query)
-            miner_addr = qs.get('address', [''])[0]
-            hashrate = int(qs.get('hashrate', ['0'])[0])
-
-            if miner_addr:
-                miner_id = miner_addr.encode()[:6]
-                key = miner_id.hex()
-                if not hasattr(self.chain, 'miner_stats'):
-                    self.chain.miner_stats = {}
-                if key not in self.chain.miner_stats:
-                    self.chain.miner_stats[key] = {
-                        'address': miner_addr,
-                        'hashrate': hashrate or 28,
-                        'blocks_found': 0,
-                        'last_submit': time.time(),
-                        'first_seen': time.time(),
-                    }
-                else:
-                    self.chain.miner_stats[key]['last_submit'] = time.time()
-                    if hashrate:
-                        self.chain.miner_stats[key]['hashrate'] = hashrate
 
             if P1_MODE in ('templates', 'adopt'):
                 # P1 verification cutover: serve REAL block templates — a
@@ -1906,14 +1951,19 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             dormant boards' lifetime win counts and made the legend's stale
             state unreachable.)"""
             stats = getattr(self.chain, 'miner_stats', {})
+            wins = getattr(self.chain, 'coinbase_wins', {})
             now = time.time()
             miners = []
             for key, v in stats.items():
+                # blocks_found = coinbase-scan lifetime (at load, incl. wins
+                # synced from peers) + adopted wins since boot (2026-12-13).
+                _bf = (wins.get(key, {}).get('blocks_found', 0)
+                       + v.get('blocks_found', 0))
                 miners.append({
                     'id': key,
                     'address': v.get('address', ''),
                     'hashrate': v.get('hashrate', 0),
-                    'blocks_found': v.get('blocks_found', 0),
+                    'blocks_found': _bf,
                     'last_submit_ago_s': int(now - v.get('last_submit', 0)),
                     'uptime_s': int(now - v.get('first_seen', now)),
                 })
