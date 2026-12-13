@@ -4,6 +4,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+Environment=QUARTZ_STORAGE=sqlite
 Type=simple
 ExecStart=/usr/bin/python3 /opt/quartz-node/testnet.py
 WorkingDirectory=/opt/quartz-node
