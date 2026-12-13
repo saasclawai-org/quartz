@@ -1591,14 +1591,6 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip('/') or '/'
 
-        # 2026-12-13 DEBUG (temporary): gateway poll-routing visibility —
-        # the Pi beacon under-claim investigation. Remove once the root
-        # cause lands. Logs source IP + relay decision + chain identity
-        # for every /api/v1 request (low volume on a gateway).
-        if path.startswith('/api/v1/') and path != '/api/v1/info':
-            print(f"📥 {self.client_address[0]} GET {path[:70]} "
-                  f"relay={self._should_relay(path)} chain={id(self.chain)}", flush=True)
-
         if self._should_relay(path):
             self._relay_request('GET')
             return
@@ -1821,9 +1813,6 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                         'last_submit': time.time(),
                         'first_seen': time.time(),
                     }
-                    # 2026-12-13 DEBUG (temporary): new poller landed.
-                    print(f"📊 tracked NEW poller {miner_addr[:10]} "
-                          f"(chain {id(self.chain)}, stats={len(self.chain.miner_stats)})", flush=True)
                 else:
                     self.chain.miner_stats[key]['last_submit'] = time.time()
                     if hashrate:
@@ -1832,10 +1821,6 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             # Hybrid: prefer work from the upstream tip (strongest chain);
             # if the upstream is unreachable, serve a template from OUR
             # synced tip — the miner keeps working through an outage.
-            _stats_n = len(getattr(self.chain, 'miner_stats', {}))
-            if self.relay_url:
-                print(f"🔀 poll relay: forwarding {miner_addr[:10] if miner_addr else 'anon'} upstream "
-                      f"(stats={_stats_n} entries at forward)", flush=True)
             if (self.relay_url
                     and os.environ.get('QUARTZ_LOCAL_MINE') != '1'
                     and self._do_forward('GET')):
@@ -2223,9 +2208,6 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             state unreachable.)"""
             stats = getattr(self.chain, 'miner_stats', {})
             wins = getattr(self.chain, 'coinbase_wins', {})
-            # 2026-12-13 DEBUG (temporary): read visibility.
-            print(f"📤 miners/active read: {len(stats)} entries "
-                  f"(chain {id(self.chain)})", flush=True)
             now = time.time()
             miners = []
             for key, v in stats.items():
