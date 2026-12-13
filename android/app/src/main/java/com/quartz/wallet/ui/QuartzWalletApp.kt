@@ -1736,6 +1736,16 @@ fun SettingsScreen(bleManager: QuartzBLEManager, onWalletDeleted: () -> Unit = {
                     bleManager.forgetMiner { removed ->
                         forgetResult = if (removed > 0) "✓ Bond removed. Scan on the Miner tab to pair fresh."
                                        else "No bond was found — nothing to remove."
+                        /* v0.2.36: the forget must also clear the session
+                         * remnants — a stale stats object kept the Miner tab
+                         * rendering the connected view with NO scan button
+                         * after a forget (2026-12-13). Reset + auto-rescan so
+                         * pairing resumes without hunting for a button. */
+                        stats = null
+                        isConnected = false
+                        isScanning = true
+                        statusMsg = "Scanning…"
+                        bleManager.startScan()
                     }
                 }) { Text("Forget") }
             },
