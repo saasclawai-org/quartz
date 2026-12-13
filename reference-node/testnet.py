@@ -1098,6 +1098,7 @@ class QuartzChain:
                 utxo_set=utxo_set,
                 miner_last_mined=_mlm,
                 node_registry=getattr(self, 'node_registry', None),
+                miner_stats=getattr(self, 'miner_stats', {}),
             )
 
     def save_pending_msgs(self):
@@ -1347,6 +1348,18 @@ class QuartzChain:
             for k, v in (st.get('miner_last_mined') or {}).items()}
         if st.get('node_registry') is not None and not os.path.exists(NODES_FILE):
             self.node_registry = st['node_registry']
+        # 2026-12-13: the miner registry persists across restarts — the
+        # boards that polled this node historically reappear with their
+        # real ages (the graph's gray/stale state) instead of vanishing
+        # until their next poll. Transport-derived entries ONLY (the
+        # chain-absorbed fakes stay out — that was the topology bug).
+        # blocks_found resets here: the coinbase_wins rebuild below carries
+        # the full lifetime from the chain scan — summing both would
+        # double-count the pre-boot wins.
+        self.miner_stats = {}
+        for _mk, _mv in (st.get('miner_stats') or {}).items():
+            _mv['blocks_found'] = 0
+            self.miner_stats[_mk] = _mv
 
         print(f"📦 Loaded {len(self.blocks)} blocks from disk "
               f"(difficulty: {self.current_difficulty}, "
@@ -2199,17 +2212,18 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             self.json_response({"miners": miners, "count": len(miners)})
 
         elif path == '/api/v1/miners/active':
-            """Real hardware miners with live stats. Entries are kept
-            non-destructively: dormant miners (silent >10 min) stay in the
-            stats with their lifetime blocks_found, and the response includes
-            them with their ages so the graph renders the gray 'stale' state.
-            (2026-12-12: the old prune deleted the entries, which erased
-            dormant boards' lifetime win counts and made the legend's stale
-            state unreachable.)"""
+            """Real hardware miners, two sources:
+            transport entries (boards that polled THIS node — the live and
+            recently-silent fleet) and chain-known addresses (won blocks on
+            this chain but never polled here — rendered stale so the graph
+            shows the full fleet roster). The beacon filters to transport
+            only, so a node that serves nobody claims nobody (the
+            2026-12-13 topology fix preserved)."""
             stats = getattr(self.chain, 'miner_stats', {})
             wins = getattr(self.chain, 'coinbase_wins', {})
             now = time.time()
             miners = []
+            _seen = set()
             for key, v in stats.items():
                 # blocks_found = coinbase-scan lifetime (at load, incl. wins
                 # synced from peers) + adopted wins since boot (2026-12-13).
@@ -2222,6 +2236,24 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     'blocks_found': _bf,
                     'last_submit_ago_s': int(now - v.get('last_submit', 0)),
                     'uptime_s': int(now - v.get('first_seen', now)),
+                    'source': 'transport',
+                })
+                _seen.add(key)
+            # 2026-12-13: chain-known addresses that never polled THIS node
+            # render as stale entries — the fleet roster stays complete
+            # across restarts without re-introducing the chain-absorbed
+            # "active" fakes (hashrate 0, ages from chain truth).
+            for key, w in wins.items():
+                if key in _seen:
+                    continue
+                miners.append({
+                    'id': key,
+                    'address': w.get('address', ''),
+                    'hashrate': 0,
+                    'blocks_found': w.get('blocks_found', 0),
+                    'last_submit_ago_s': int(now - w.get('last_submit', 0)),
+                    'uptime_s': int(now - w.get('first_seen', now)),
+                    'source': 'chain',
                 })
             total_hps = sum(m['hashrate'] for m in miners)
             self.json_response({

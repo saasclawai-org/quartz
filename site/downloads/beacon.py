@@ -42,7 +42,8 @@ try:
     act = json.load(urllib.request.urlopen('http://localhost:21100/api/v1/miners/active', timeout=10))
     ml = act.get('miners', []) if isinstance(act, dict) else []
     miners = ','.join((m.get('address', '')[:10] + ':' + str(m.get('hashrate', 0)))
-                      for m in ml if m.get('address'))
+                      for m in ml if m.get('address')
+                      and m.get('source', 'transport') == 'transport')
 except Exception:
     miners = ''
 
