@@ -106,7 +106,7 @@ The message-layer design from the P1-cutover night (2026-12-12). Nothing here is
 
 Brute-force stays the mode for Tier 1/2; gates only where a change can fork the network. Full spec: docs/PROTOCOL-CHANGES.md · decision log: docs/DECISIONS.md.
 
-- [ ] **QIP process — establish**: Quartz Improvement Proposals — numbered QIP docs (QIP-0001+), one page each (what / why / what breaks / firmware impact / migration plan). Required for Tier-3 (consensus) changes; Tier-1 (off-chain) and Tier-2 (node software, no consensus) ship same-day without a QIP. First QIP candidate: PUF attestation (P2).
+- [ ] **QIP process — establish**: Quartz Improvement Proposals — numbered QIP docs (QIP-0001+), one page each (what / why / what breaks / firmware impact / migration plan). Required for Tier-3 (consensus) changes; Tier-1 (off-chain) and Tier-2 (node software, no consensus) ship same-day without a QIP. First QIP candidate: PUF attestation (P2). Second candidate (draft): parent chain + per-quarry subchains — docs/proposals/subchains.md, sequenced behind P2 + v090.
 - [x] **Decision log — docs/DECISIONS.md (seeded 2026-12-12)**: one line per protocol decision (date · what · why · consequence). Seeded retroactively: dev-fund killed pre-git (rationale unknown — consequence: faucet dried, needed manual funding + the faucet miner), testnet reset 2026-12-11, today's changes (carriers, fee floor, hardening, largest-first, faucet miner).
 - [x] **PROTOCOL-CHANGES.md — the three-tier spec (written 2026-12-12)**: Tier 1 off-chain (ship freely) / Tier 2 node-software (ship same-day, bundle to Pi) / Tier 3 consensus (proposal → shadow mode → dual-node replay → coordinated flip → rollback lane). Shadow mode already proven: the difficulty controller ran 1,671 shadow decisions before promotion (2026-12-12).
 - [ ] **Beacon protocol-version**: nodes advertise their protocol version in /api/v1/nodes/register + the network graph — stale nodes become visible (the Pi ran 4+ patches behind, unnoticed until manually checked 2026-12-12).
@@ -140,6 +140,11 @@ UX tolerates seconds-level confirmation. The ladder, in order:
 - [ ] Batched sensor logs + pooled mining payouts
 - [ ] Relayer Pool economics pay the batching layer
 - **Goal:** tx pressure grows slower than device count
+
+### 4. Parent chain + per-quarry subchains (QIP draft — proposal)
+- [ ] Each registered quarry runs its own chain anchored to the parent by device identity (PUF-attested fleet = the validator set)
+- [ ] Proposal + sequencing: docs/proposals/subchains.md — behind P2 attestation + v090 orphan fix, gated on real demand
+- **Goal:** throughput scales with quarries; per-quarry state quarantined
 
 ### 4. Light proofs for devices
 - [ ] Merkle-ized address/tx proofs (SPV-for-Quartz)
