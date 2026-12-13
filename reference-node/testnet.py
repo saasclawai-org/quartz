@@ -136,6 +136,14 @@ _bc.DIFFICULTY_BITS = 12
 TESTNET_DIFFICULTY = 16
 TESTNET_BLOCK_TIME = 30  # 30 second blocks for fast testing
 
+# ESP-NOW mesh relay edges (2026-12-13): observed (finder, relayer) pairs
+# for the network graph — "who moved whose work recently". Recorded when a
+# mesh-relayed submission content-matches a served template; TTL'd to the
+# live window, pruned on insert, TTL-filtered at serve. Observed-at-node
+# only: finds that die inside the mesh never reach a node.
+_MESH_EDGE_TTL_S = 900
+_MESH_EDGE_MAX = 600
+
 DATA_DIR = os.path.join(os.path.dirname(__file__), 'testnet-data')
 CHAIN_FILE = os.path.join(DATA_DIR, 'chain.json')
 PENDING_MSGS_FILE = os.path.join(DATA_DIR, 'pending_msgs.json')
@@ -1470,10 +1478,25 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     'role': _e.get('role'),
                     'height': _e.get('height'),
                     'miners': _e.get('miners', []),
+                    'edges': [{'relayer': _ee.get('relayer', '')[:10],
+                               'finder': _ee.get('finder', '')[:10]}
+                              for _ee in _e.get('edges', [])],
                     'last_seen_ago_s': max(0, int(_now - _e.get('last_seen', 0))),
                 })
             _nodes.sort(key=lambda n: n['last_seen_ago_s'])
+            # 2026-12-13: the serving node's OWN observed mesh edges ride
+            # along as mesh_edges — the seed doesn't beacon itself, so its
+            # fleet-wide relay view would otherwise never reach the graph.
+            _own_edges = []
+            _re = getattr(self.chain, 'relay_edges', {})
+            _nowe = time.time()
+            for _e in _re.values():
+                if _nowe - _e['last_ts'] > _MESH_EDGE_TTL_S:
+                    continue
+                _own_edges.append({'relayer': _e['relayer'][:10],
+                                   'finder': _e['finder'][:10]})
             self.json_response({'nodes': _nodes,
+                                'mesh_edges': _own_edges,
                                 'chain_height': len(self.chain.blocks) - 1})
 
         elif path == '/api/v1/nodes/adjustments':
@@ -1504,6 +1527,15 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     _a, _r = _pair.split(':', 1)
                     if _a:
                         _miners.append({'addr': _a, 'hashrate': _r})
+            # 2026-12-13: observed ESP-NOW mesh relay edges —
+            # 'relayer:finder' truncated-address pairs (beacon.py caps at 40).
+            _edges_raw = str(qs.get('edges', [''])[0])[:2400]
+            _edges = []
+            for _pair in _edges_raw.split(','):
+                if ':' in _pair:
+                    _a, _f = _pair.split(':', 1)
+                    if _a and _f:
+                        _edges.append({'relayer': _a, 'finder': _f})
             _hexok = len(_nid) >= 8 and all(c in '0123456789abcdef' for c in _nid)
             if not _hexok or _role not in ('gateway', 'standby', 'seed'):
                 self.json_error(400, 'node_id must be 8-32 hex chars; role gateway|standby|seed')
@@ -1524,7 +1556,7 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             _rate[_client] = _now
             _entry = _reg.get(_nid, {'first_seen': _now})
             _entry.update({'role': _role, 'height': _h, 'last_seen': _now,
-                           'miners': _miners})
+                           'miners': _miners, 'edges': _edges})
             _reg[_nid] = _entry
             for _k in [k for k, v in _reg.items() if _now - v.get('last_seen', 0) > 3600]:
                 _reg.pop(_k)
@@ -2018,6 +2050,30 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 'total_hashrate': total_hps,
             })
 
+        elif path == '/api/v1/mesh/edges':
+            """Observed ESP-NOW mesh relay edges (2026-12-13): (finder,
+            relayer) pairs recorded when a mesh-relayed submission
+            content-matches a served template — the relayer submitted under
+            its own wallet, the coinbase pays the finder. TTL'd to the live
+            window: this is 'who moved whose work recently', not a
+            guaranteed link map (finds that die inside the mesh never
+            reach a node, and work polls don't ride ESP-NOW today)."""
+            _re = getattr(self.chain, 'relay_edges', {})
+            _nowe = time.time()
+            _edges = []
+            for _e in _re.values():
+                if _nowe - _e['last_ts'] > _MESH_EDGE_TTL_S:
+                    continue
+                _edges.append({
+                    'finder': _e['finder'],
+                    'relayer': _e['relayer'],
+                    'count': _e['count'],
+                    'last_height': _e.get('last_height'),
+                    'last_ago_s': int(_nowe - _e['last_ts']),
+                })
+            _edges.sort(key=lambda x: -x['count'])
+            self.json_response({'edges': _edges, 'count': len(_edges)})
+
         elif path.startswith('/api/v1/miner/') and path.endswith('/stats'):
             """GET /api/v1/miner/{address}/stats — mining stats by WALLET
             address (API-first Miner view; BLE is the local panel).
@@ -2357,6 +2413,35 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                             _vs = getattr(self.chain, '_verify_stats', None)
                             if _vs is not None:
                                 _vs['relay_submits'] = _vs.get('relay_submits', 0) + 1
+                            # 2026-12-13: record the mesh edge (finder ← relayer)
+                            # for the network graph — the observed ESP-NOW relay
+                            # path. The relayer submitted under its own wallet;
+                            # the matched template's coinbase pays the finder.
+                            try:
+                                _finder = _tpl.get('address') or ''
+                                if miner_addr and _finder:
+                                    _re = getattr(self.chain, 'relay_edges', None)
+                                    if _re is None:
+                                        _re = self.chain.relay_edges = {}
+                                    _nowe = time.time()
+                                    if len(_re) > _MESH_EDGE_MAX:
+                                        for _ek in [k for k, _ev in _re.items()
+                                                    if _nowe - _ev['last_ts'] > _MESH_EDGE_TTL_S]:
+                                            _re.pop(_ek, None)
+                                    _fk = _finder.encode()[:6].hex()
+                                    _rk = miner_addr.encode()[:6].hex()
+                                    _e = _re.get((_fk, _rk))
+                                    if _e is None and len(_re) < _MESH_EDGE_MAX:
+                                        _e = _re[(_fk, _rk)] = {
+                                            'finder': _finder, 'relayer': miner_addr,
+                                            'count': 0, 'last_ts': _nowe,
+                                            'last_height': None}
+                                    if _e is not None:
+                                        _e['count'] += 1
+                                        _e['last_ts'] = _nowe
+                                        _e['last_height'] = len(self.chain.blocks)
+                            except Exception:
+                                pass
                         from quartz.blockchain import BlockHeader as _BH
                         # Reconstruct the block from the board's SUBMITTED
                         # header — it IS the board's as-mined buffer (C3

@@ -46,7 +46,20 @@ try:
 except Exception:
     miners = ''
 
-qs = urlencode({'node_id': node_id, 'role': ROLE, 'height': height, 'miners': miners})
+# 2026-12-13: observed ESP-NOW mesh relay edges — (relayer, finder) pairs
+# this node saw while accepting mesh-relayed finds. Capped to keep the GET
+# query modest; the graph draws them as dashed miner↔miner links.
+try:
+    me = json.load(urllib.request.urlopen('http://localhost:21100/api/v1/mesh/edges', timeout=10))
+    el = me.get('edges', []) if isinstance(me, dict) else []
+    edges = ','.join((e.get('relayer', '')[:10] + ':' + e.get('finder', '')[:10])
+                     for e in el[:40]
+                     if e.get('relayer') and e.get('finder'))
+except Exception:
+    edges = ''
+
+qs = urlencode({'node_id': node_id, 'role': ROLE, 'height': height,
+                'miners': miners, 'edges': edges})
 # 2026-12-12: Cloudflare 403s the default Python-urllib UA on quartzchain.net
 # (diagnosed live: the same URL 200s with curl/QuartzNode UA and 403s with
 # Python-urllib). The node's own sync HTTP already rides QuartzNode/1.0 and

@@ -18,14 +18,14 @@ async function load(){
     var info = trio[0];
     var miners = Array.isArray(trio[1]) ? trio[1] : ((trio[1] && trio[1].miners) || []);
     var reg = (trio[2] && trio[2].nodes) || [];
-    draw(info, miners, reg);
+    draw(info, miners, reg, (trio[2] && trio[2].mesh_edges) || []);
   }catch(e){
     var u = document.getElementById('nlg-updated');
     if(u) u.textContent = 'chain data unavailable — retrying…';
   }
 }
 
-function draw(info, miners, reg){
+function draw(info, miners, reg, meshEdges){
   var h = info.height || 0, diff = info.difficulty || 0,
       sup = Math.round(info.total_supply_qz || 0),
       netH = info.network_hashrate_est || 0;
@@ -59,13 +59,32 @@ function draw(info, miners, reg){
   if(!freshGw){
     parts.push('<line x1="'+SEED.x+'" y1="'+SEED.y+'" x2="'+GW.x+'" y2="'+GW.y+'" stroke="#2a2a3e" stroke-width="2"/>');
   }
+  var minerPos = {};
   miners.forEach(function(m,i){
     var a = (-90 + i*(360/N)) * Math.PI/180;
     var x = SEED.x + 255*Math.cos(a), y = SEED.y + 255*Math.sin(a);
+    minerPos[(m.address||'').slice(0,10)] = {x:x, y:y};
     var si = servedBy[(m.address||'').slice(0,10)];
     var sx = (si !== undefined) ? regPos[si].x : SEED.x;
     var sy = (si !== undefined) ? regPos[si].y : SEED.y;
     parts.push('<line x1="'+sx+'" y1="'+sy+'" x2="'+x+'" y2="'+y+'" stroke="#2a2a3e" stroke-width="1.2" opacity="0.7"/>');
+  });
+  // ESP-NOW mesh relay edges (2026-12-13) — dashed miner↔miner links:
+  // (relayer, finder) pairs nodes observed while accepting mesh-relayed
+  // finds. Merged across nodes (reg[].edges + the serving node's own
+  // mesh_edges); deduped; both endpoints must be on the map.
+  var seenEdge = {};
+  var allEdges = (meshEdges || []).slice();
+  reg.forEach(function(n){ (n.edges||[]).forEach(function(e){ allEdges.push(e); }); });
+  allEdges.forEach(function(e){
+    var rk = (e.relayer||'').slice(0,10), fk = (e.finder||'').slice(0,10);
+    if (!rk || !fk || rk === fk) return;
+    var ek = rk < fk ? rk+'|'+fk : fk+'|'+rk;
+    if (seenEdge[ek]) return;
+    var rp = minerPos[rk], fp = minerPos[fk];
+    if (!rp || !fp) return;
+    seenEdge[ek] = 1;
+    parts.push('<line x1="'+rp.x+'" y1="'+rp.y+'" x2="'+fp.x+'" y2="'+fp.y+'" stroke="#9d4edd" stroke-width="1" stroke-dasharray="4,4" opacity="0.5"/>');
   });
   reg.forEach(function(n,i){
     parts.push('<line x1="'+SEED.x+'" y1="'+SEED.y+'" x2="'+regPos[i].x+'" y2="'+regPos[i].y+'" stroke="#2a2a3e" stroke-width="1.6"/>');

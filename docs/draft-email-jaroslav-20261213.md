@@ -1,0 +1,29 @@
+# Draft email to Jaroslav — 2026-12-13 v2 (Norman sends; v1 superseded after Review-02 PDF arrived)
+
+Subject: Quartz update — orphan-race quantification, controller matches spec, two node fixes; review asks
+
+Hi Jaroslav,
+
+Bulk update since the controller work — three findings worth your eyes, then the standing asks.
+
+**1. Your controller is live — and matches your spec line-for-line.** The full Review 02 arrived this morning (thanks). We implemented §03B from the earlier extract; the diff against the full spec is clean: 21-header window, W paired to each interval's ending block, the T>0 guard, the minimum interval anchored on the last committed transition, and your ±0.75-bit hysteresis implemented as the exact integer 4th-power comparison — no float ever touches the decision path, per your caveat. ±1 bit max, clamp [1,32]. Two deliberate extensions: the transition-anchor scan caps at 4,320 blocks (behaviorally equivalent — a change older than that implies an interval far beyond 600s), and W's per-block bits are defensively clamped. It ran 1,671 shadow decisions before promotion (your rollout step 2), and yesterday's torture test drove the fleet through a deliberate climb (13→14→15) and descent with hysteresis and min-interval behaving to spec. Your open questions, answered: the late excursions ran on the old count-rule controller — wall-clock 600-second trailing window, per-block invocation — exactly the amplification mechanism you diagnosed; the only standing override is the documented boot clamp (seed force-13 at load), no manual difficulty edits were made; every adjustment is now logged (adjustments.jsonl, plus the shadow log); deterministic target encoding is done for normal transitions. The open piece is your §03C: our freeze guard is the emergency backstop but compares chain timestamps against local wall clock — we want to redesign it deterministically, and that pairs naturally with the orphan-race work below. Still want your co-review of 27fc809. Your §05 acceptance list is now our controller test plan: #1 holds by construction (pure chain data) pending your formal dual-node replay; #2 is partially covered by yesterday's live experiment and we'd like to run your 100-seed simulation against the live code; #3 is partially covered by the orphan analysis below; #4 and #5 are open — and #5 (minimum safe testnet difficulty) matters more now given the orphan finding.
+
+**2. The big number: orphan races cost 25.8% of finds.** We chased the "effective ~185 H/s vs ~290 reported" gap assuming stale-template waste. Wrong: stale waste is ~0 (boards re-poll every ~29s). The real leak is first-finder races — 746 of 2,890 verified finds in a 13h window fork-lose within 0-2s of the previous adoption; tip lifetime ~22s vs ~1.35 finds per tip. Structural — node-side fixes can only shave the margin. This also reframes your Review-02 reorg-accounting item (the 168 orphan credits are the same phenomenon). Before anything goes near the QIP process we want your input on candidates: (a) accept-and-quantify as expected small-fleet behavior (the rate falls as the fleet grows), (b) auxiliary/uncle-style credit for same-tip losers, (c) in-band tip-tagging of relayed work so losers are at least attributable on-chain. What's your instinct?
+
+**3. Two node bugs found and fixed while quantifying.** (a) The adopt path crashed ~4/h ("dictionary changed size during iteration") — silently killed ~2% of finds, and the error response made firmware treat losses as accepted. (b) The gateway relay prefix '/api/v1/mine' also matched /api/v1/miners/* and /api/v1/mining/* — gateways blind-forwarded work polls, and their beacons claimed the entire fleet as their own. That's why the network graph has been drawing your boards as Pi-connected. Both fixed (75e63a0, bbc49c7); 362 tests pass. Side finding: the ESP-NOW find-relay layer is already live in the fleet — the "unknown job" flood was relay duplicates, and nodes now accept relays matched on prev_hash+merkle (reward stays coinbase-bound, replays fork-lose). This moves the ESP-NOW tip-tagging roadmap item up.
+
+**Yesterday in brief:** pay-to-pin is live (10 QZ pins IPFS content referenced on-chain; browser demo; end-to-end self-test confirmed), the message-carrier fix shipped (adoption path now attaches pending messages — carriers confirm on-chain), governance artifacts landed (decision log, three-tier change spec, ROADMAP §8 governance/QIPs), and firmware v089.15 / v089.17 / v089.18 are published.
+
+**Fleet OTA direction (P2-prep).** Signed-manifest updates (ed25519, per-chip bins, sha256, monotonic version guard): every node serves its own miners — seed included; gateways cache from upstream, so farms work airgapped; ESP-NOW OTA ships with the mesh phase (shared plumbing with tip-tagging). One-time cost: one final USB flash per board for the OTA partition table. This makes farm provisioning (phases-email ask #3) scalable — your farm remains the multi-device quarry vehicle.
+
+**Standing asks, refreshed:**
+- Formal dual-node replay of the fresh chain (P0.5 external test) — writeup still pending; snapshot-fallback bridging partially verified it Dec 12
+- eFuse inspection (before/after + the CODING_SCHEME read — the P2 provisioning gate): vehicle is Norman's Qq82, down pending a re-provision
+- Farm provisioning + first multi-device quarry; first external gossip peer (P3)
+- Quarry economics: the 25.8% orphan rate is new input for effective-reward-per-device math; our per-quarry-sharding leaning unchanged (withdrawal rights ∝ provisioned device count)
+- Open decision from Review 02: message encryption ECDH vs ML-KEM — should settle before the messaging spec freezes; propose a slot this week
+
+Chain today: height ~6,900, diff 13 (boot clamp, controller re-descending organically), 11 active boards, ~290 H/s reported. Seed and repo are in lockstep; all node fixes are in the 2026-12-13 Pi bundle.
+
+Cheers,
+Norman
