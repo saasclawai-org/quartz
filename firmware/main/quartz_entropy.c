@@ -52,22 +52,36 @@ bool quartz_entropy_is_ready(void) {
 
 qz_err_t quartz_entropy_wait_for_ready(void) {
 #ifdef ESP_PLATFORM
-    /* Check if WiFi or BLE is active */
-    wifi_mode_t wifi_mode;
-    bool wifi_on = (esp_wifi_get_mode(&wifi_mode) == ESP_OK &&
-                    wifi_mode != WIFI_MODE_NULL);
-
-    /* v089: real BT detection (was a stub). v088 deferred WiFi during
-     * provisioning, so mining_task booted with NO radio on, this gate
-     * failed, and the task (seed display + BLE + confirm loop) silently
-     * self-deleted at boot — board came up dead to every scanner. */
+    /* v089.18: WAIT for a radio instead of failing instantly. The
+     * provisioning design defers radios: BLE comes up early on C3/S3, but
+     * classic builds have no working BLE path, and WiFi is deferred
+     * (120s unconfirmed / 1200s confirmed fallback) — so at gate time
+     * (~T+3s) there is often NO radio, the immediate refuse orphaned the
+     * reflashed classic at boot (2026-12-13: board dead, mining_task
+     * self-deleted). The Coldcard gate stays — keys are generated only
+     * AFTER a radio is active + warm; the wait gives the provisioning
+     * flow time to turn one on. */
+    int wait_s = 0;
+    bool wifi_on = false, bt_on = false;
+    while (wait_s <= 1250) {          /* > the 1200s confirmed fallback */
+        wifi_mode_t wifi_mode;
+        wifi_on = (esp_wifi_get_mode(&wifi_mode) == ESP_OK &&
+                   wifi_mode != WIFI_MODE_NULL);
+        bt_on = false;
 #if CONFIG_BT_ENABLED
-    bool bt_on = (esp_bt_controller_get_status() ==
+        bt_on = (esp_bt_controller_get_status() ==
                   ESP_BT_CONTROLLER_STATUS_ENABLED);
-#else
-    bool bt_on = false;
 #endif
+        if (wifi_on || bt_on) break;
+        if (wait_s > 0 && (wait_s % 30) == 0) {
+            ESP_LOGW(TAG, "No radio yet (%ds) — waiting for the "
+                          "provisioning flow to bring one up...", wait_s);
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        wait_s++;
+    }
 
+    /* Check if WiFi or BLE is active */
     if (!wifi_on && !bt_on) {
         ESP_LOGE(TAG, "⚠️ No radio active! Cannot guarantee hardware RNG entropy.");
         ESP_LOGE(TAG, "⚠️ This is exactly the Coldcard bug — refusing to generate keys.");

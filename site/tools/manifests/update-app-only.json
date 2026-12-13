@@ -1,13 +1,13 @@
 {
   "name": "Quartz Miner (app update)",
-  "version": "0.4.21",
+  "version": "0.4.22",
   "new_install_prompt_erase": false,
   "builds": [
     {
       "chipFamily": "ESP32",
       "parts": [
         {
-          "path": "../../firmware/quartz-app-v08912.bin",
+          "path": "../../firmware/quartz-app-v08918.bin",
           "offset": 131072
         }
       ]
@@ -22,5 +22,5 @@
       ]
     }
   ],
-  "notes": "0.4.21 (v089.17, C3): eFuse provisioning fix + message dedup + PUF honesty. Preserves wallet + WiFi."
+  "notes": "0.4.22 (v089.18, classic): entropy-gate boot fix + the v089.15 chip guard + PUF honesty. App-only flash preserves wallet + WiFi."
 }
