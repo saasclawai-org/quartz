@@ -998,6 +998,17 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
             statusMsg = "Error: $err"
             isScanning = false
         }
+        /* v0.2.38: the forget must also clear the session remnants — a stale
+         * stats object kept the Miner tab rendering the connected view with
+         * NO scan button after a forget (2026-12-13). Reset + auto-rescan
+         * so pairing resumes without hunting for a button. */
+        bleManager.onForgetComplete = {
+            stats = null
+            isConnected = false
+            statusMsg = "Bond forgotten — scanning…"
+            isScanning = true
+            bleManager.startScan()
+        }
         /* v0.2.33: re-entering the Miner tab while still connected — the
          * remembered states were disposed with the old composition; read
          * the seed again so the card renders.
@@ -1736,16 +1747,6 @@ fun SettingsScreen(bleManager: QuartzBLEManager, onWalletDeleted: () -> Unit = {
                     bleManager.forgetMiner { removed ->
                         forgetResult = if (removed > 0) "✓ Bond removed. Scan on the Miner tab to pair fresh."
                                        else "No bond was found — nothing to remove."
-                        /* v0.2.36: the forget must also clear the session
-                         * remnants — a stale stats object kept the Miner tab
-                         * rendering the connected view with NO scan button
-                         * after a forget (2026-12-13). Reset + auto-rescan so
-                         * pairing resumes without hunting for a button. */
-                        stats = null
-                        isConnected = false
-                        isScanning = true
-                        statusMsg = "Scanning…"
-                        bleManager.startScan()
                     }
                 }) { Text("Forget") }
             },

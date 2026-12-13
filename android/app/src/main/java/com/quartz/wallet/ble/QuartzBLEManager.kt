@@ -69,6 +69,7 @@ class QuartzBLEManager(private val context: Context) {
     var onRelayWriteResult: ((Boolean) -> Unit)? = null   // v0.2.38: 0A0D command writes
     var onSeedConfirmed: (() -> Unit)? = null
     var onConnectionChange: ((Boolean) -> Unit)? = null
+    var onForgetComplete: (() -> Unit)? = null   // v0.2.38: forget → UI state reset + rescan
     var onScanResult: ((String) -> Unit)? = null  // device name
     var onError: ((String) -> Unit)? = null
     /* v0.2.16: every discovered device surfaces to the UI — no more silent
@@ -323,6 +324,12 @@ class QuartzBLEManager(private val context: Context) {
         seedEmptyRetryDone = false
         connectionState.value = if (removed > 0) "bond forgotten — scan to pair fresh"
                                  else "no bond found — scan to connect"
+        /* v0.2.38: force the disconnected state (the disconnect() above may
+         * not fire the callback if the GATT handle was already null) and
+         * tell the UI to reset session remnants + rescan. The UI owns that
+         * state, so this goes through the callbacks. */
+        onConnectionChange?.invoke(false)
+        onForgetComplete?.invoke()
         onDone?.invoke(removed)
     }
 
