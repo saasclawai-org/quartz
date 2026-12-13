@@ -17,7 +17,8 @@ Quick update on everything since your controller work, plus a few things I'd lik
 **Firmware updates over WiFi are next.** The plan: every node hands out signed firmware updates to the boards it serves — including the main seed. A board only accepts updates signed with our release key, and if an update misbehaves the board falls back to the previous version automatically. Each board needs one final USB flash to set this up; after that, updates happen over the network. This is what makes your farm test practical — provisioning dozens of boards without touching each one.
 
 **What I'd like from you, refreshed:**
-- The formal second-node replay of the new chain is still the main open test — a partial run in December looked good, but I'd like your writeup
+- The formal second-node replay of the new chain — your streaming prototype is exactly the right vehicle. The fresh chain is small now, so it should replay fast; I'd like your writeup comparing tip, balances and transaction state against the official chain
+- On your SQLite proposal from Review 01: yes for the replay, and yes as the seed of a second, independent node implementation later — but let's not swap the main node's storage engine mid-relaunch. That call belongs with the P3 client-diversity work; until then the prototype is the reference path for the storage track
 - The eFuse check on a re-provisioned board (before/after, plus the coding-scheme read we flagged) — waiting on Norman's board to come back
 - Farm provisioning and the first multi-device quarry when you're ready
 - Your instinct on the orphan-race question above — it also feeds the reward math for the quarry economics discussion
