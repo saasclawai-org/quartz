@@ -1,0 +1,16 @@
+{
+  "name": "Quartz Miner v089.21",
+  "version": "v089.21",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32",
+      "parts": [
+        {"path": "/downloads/quartz-v08921-bootloader.bin", "offset": 4096},
+        {"path": "/downloads/quartz-v08921-partitions.bin", "offset": 65536},
+        {"path": "/downloads/quartz-v08921-otadata.bin", "offset": 90112},
+        {"path": "/downloads/quartz-v08921-classic.bin", "offset": 131072}
+      ]
+    }
+  ]
+}

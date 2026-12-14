@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Quartz Miner Setup</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+body { font-family: -apple-system, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+h1 { color: #00a67e; }
+button { padding: .6rem 1.2rem; font-size: 1rem; cursor: pointer; }
+pre { background: #f4f4f4; padding: 1rem; white-space: pre-wrap; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>&#9935; Quartz Miner Setup</h1>
+<p>1. Connect your board over USB and flash the firmware:</p>
+<esp-web-tools-install-button manifest="/downloads/miner-manifest.json">Flash firmware</esp-web-tools-install-button>
+<p>2. Register this board for the network (keep the board connected, then click):</p>
+<button id="reg" onclick="registerBoard()">Register board</button>
+<pre id="out">Ready.</pre>
+<script>
+async function registerBoard() {
+  const out = document.getElementById('out');
+  try {
+    const port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    const writer = port.writable.getWriter();
+    const reader = port.readable.getReader();
+    out.textContent += "\nConnected — reading device identity...\n";
+    await writer.write(new TextEncoder().encode("devkey\r\n"));
+    let buf = "";
+    const deadline = Date.now() + 6000;
+    let key = null, addr = null;
+    while (Date.now() < deadline && !(key && addr)) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += new TextDecoder().decode(value);
+      const km = buf.match(/Device mining key:\s*([0-9a-f]{64})/);
+      const am = buf.match(/Wallet address:\s*(\S+)/);
+      if (km) key = km[1];
+      if (am) addr = am[1];
+    }
+    await reader.cancel();
+    await writer.releaseLock();
+    await port.close();
+    if (!(key && addr)) { out.textContent += "\nIdentity not found — reboot the board and retry."; return; }
+    out.textContent += "\nKey: " + key + "\nAddress: " + addr + "\nRegistering...\n";
+    const resp = await fetch("/api/v1/mining/register", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({address: addr, key: key})
+    });
+    const j = await resp.json();
+    out.textContent += "\n" + JSON.stringify(j) + "\nBoard registered — keyed gates active.";
+  } catch (e) {
+    out.textContent += "\nError: " + e.message + "\n";
+  }
+}
+</script>
+</body>
+</html>

@@ -1565,6 +1565,14 @@ def _load_miner_keys():
     return km
 
 
+# === The throttle (Norman's design): per-identity accepted-submission caps ===
+# Each address submits at most RATE_LIMIT_PER_HOUR accepted blocks per rolling
+# hour — board-plausible rates. A CPU fleet gets clamped to the same ceiling.
+RATE_LIMIT_PER_HOUR = 30
+RATE_WINDOW_S = 3600
+_rate_limits = {}
+
+
 class QuartzAPIHandler(BaseHTTPRequestHandler):
     """HTTP API for block explorer and wallets."""
 
@@ -2544,6 +2552,32 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             _save_node_registry(_reg)
             self.json_response({'ok': True, 'nodes': len(_reg)})
 
+        elif path == '/api/v1/mining/register':
+            # 2026-12-14: self-service registration — the web-esptool flow.
+            # {address, key} → the miner registry + the allowlist. Open on the
+            # testnet; the throttle bounds every registered identity equally.
+            # (do_POST parsed the body at the top — use it; the stream is
+            # already consumed, so DO NOT re-read it.)
+            _addr = str(body.get('address', ''))
+            _key = str(body.get('key', ''))
+            if not _addr or len(_key) != 64:
+                self.json_error(400, "address + 64-hex key required")
+                return
+            _km = _load_miner_keys()
+            if _addr in _km and _km[_addr] != _key:
+                self.json_error(409, "Address already registered with a different key")
+                return
+            _km[_addr] = _key
+            with open(MINER_KEYS_PATH, 'w') as f:
+                json.dump(_km, f, indent=2)
+            _al = set(_load_allowed_miners())
+            if _addr not in _al:
+                _al.add(_addr)
+                with open(ALLOWED_MINERS_PATH, 'w') as f:
+                    json.dump({'addresses': sorted(_al)}, f, indent=2)
+            print("⛏ REGISTERED: %s (keyed gates active)" % _addr[:16], flush=True)
+            self.json_response({"status": "registered", "address": _addr})
+
         elif path == '/api/v1/mining/submit':
             # Hybrid submit: relay-first (block built at the strongest tip
             # → fewest orphans); if the upstream is unreachable, build the
@@ -2603,6 +2637,19 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                           % miner_addr[:16], flush=True)
                     self.json_error(403, "Gate chain verification failed")
                     return
+
+            # The throttle: per-identity accepted-submission caps — board-plausible
+            # rates. A CPU fleet gets clamped to the same ceiling as honest boards.
+            _rl = _rate_limits.setdefault(miner_addr, [])
+            _now = time.time()
+            while _rl and _rl[0] < _now - RATE_WINDOW_S:
+                _rl.pop(0)
+            if len(_rl) >= RATE_LIMIT_PER_HOUR:
+                print("⛏ SUBMIT REJECTED: %s rate-limited (%d accepted this hour)"
+                      % (miner_addr[:16], len(_rl)), flush=True)
+                self.json_error(429, "Rate limit exceeded — too many submissions this hour")
+                return
+            _rl.append(_now)
 
             # Use wallet address as miner identifier (unique per device)
             if miner_addr:

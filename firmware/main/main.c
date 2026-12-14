@@ -564,7 +564,9 @@ static void quartz_serial_command(const char *cmd)
             }
             khex[64] = '\0';
             ESP_LOGI(TAG, "Device mining key: %s", khex);
-            ESP_LOGI(TAG, "Register this key with the hardware track to enable keyed verification.");
+            const char *waddr = quartz_wallet_get_address();
+            ESP_LOGI(TAG, "Wallet address: %s", waddr ? waddr : "(none)");
+            ESP_LOGI(TAG, "Register both lines with the hardware track to enable keyed verification.");
         } else {
             ESP_LOGW(TAG, "No device mining key loaded.");
         }
