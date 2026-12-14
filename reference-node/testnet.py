@@ -1511,6 +1511,34 @@ def _p1_verify_one(chain, job_id, nonce, header_hex, miner_addr):
               f"{stats['header_mismatch']} | errors {stats['verify_errors']}")
 
 
+# === 2026-12-14: registered-miners allowlist (emulator-problem fix) ===
+# Blocks from addresses not on this list are rejected at /mining/submit.
+# Managed by the hardware track (Norman + Jaroslav); hot-reloads on mtime.
+ALLOWED_MINERS_PATH = '/srv/quartz-node/allowed_miners.json'
+_allowed_cache = {'mtime': None, 'set': frozenset()}
+
+
+def _load_allowed_miners():
+    try:
+        mtime = os.path.getmtime(ALLOWED_MINERS_PATH)
+    except OSError:
+        return frozenset()
+    if _allowed_cache['mtime'] == mtime:
+        return _allowed_cache['set']
+    try:
+        with open(ALLOWED_MINERS_PATH) as f:
+            data = json.load(f)
+        addrs = frozenset(a for a in (data if isinstance(data, list)
+                                      else data.get('addresses', []))
+                          if isinstance(a, str) and a)
+    except Exception as e:
+        print("⛏ allowlist load failed (%s) — keeping previous list" % e, flush=True)
+        return _allowed_cache['set']
+    _allowed_cache['mtime'] = mtime
+    _allowed_cache['set'] = addrs
+    return addrs
+
+
 class QuartzAPIHandler(BaseHTTPRequestHandler):
     """HTTP API for block explorer and wallets."""
 
@@ -2511,6 +2539,16 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             miner_addr = body.get('address', '')
             hashrate = body.get('hashrate', 0)
             puf_attestation = body.get('puf_attestation', '')
+
+            # 2026-12-14: registered-miners allowlist — the emulator-problem
+            # fix. Blocks from addresses not on the hardware track's registry
+            # never land (the emulator can poll all it wants; its submits are
+            # rejected at the door, before any PoW verification).
+            if miner_addr not in _load_allowed_miners():
+                print("⛏ SUBMIT REJECTED: %s not registered (allowlist)"
+                      % miner_addr[:16], flush=True)
+                self.json_error(403, "Address not registered — contact the hardware track")
+                return
 
             # Use wallet address as miner identifier (unique per device)
             if miner_addr:
