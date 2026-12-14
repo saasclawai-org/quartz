@@ -541,6 +541,18 @@ static void quartz_serial_command(const char *cmd)
         }
     } else if (strcasecmp(cmd, "node") == 0) {
         ESP_LOGI(TAG, "Node endpoint: %s:%d", quartz_wifi_node_host(), quartz_wifi_node_port());
+    } else if (strcasecmp(cmd, "puf") == 0) {
+        ESP_LOGI(TAG, "PUF state: %d — fingerprint: %s",
+                 (int)quartz_puf_get_state(), quartz_puf_get_fingerprint());
+    } else if (strcasecmp(cmd, "puf reenroll") == 0) {
+        ESP_LOGW(TAG, "PUF RE-ENROLL — re-issuing this chip's credential.");
+        if (quartz_puf_force_reenroll() == 0) {
+            ESP_LOGW(TAG, "Sketch erased — rebooting to enroll from this boot's SRAM pattern.");
+            vTaskDelay(pdMS_TO_TICKS(500));
+            esp_restart();
+        } else {
+            ESP_LOGE(TAG, "PUF re-enroll failed (NVS error).");
+        }
     } else if (strcasecmp(cmd, "ble on") == 0) {
         if (!quartz_wallet_is_backup_confirmed()) {
             ESP_LOGI(TAG, "BLE already on (setup mode) — pair as \"Quartz-Miner\"");
@@ -624,6 +636,8 @@ static volatile bool s_mining = false;
 static uint32_t s_start_time = 0;
 static uint32_t s_hash_count = 0;
 static uint32_t s_blocks_found = 0;
+/* v089.20: PUF init result from the early app_main binding */
+static int s_puf_init_rc = -1;
 
 #ifdef ESP_PLATFORM
 /* === NVS Init === */
@@ -982,10 +996,10 @@ static void mining_task(void *pvParameters) {
     quartz_mesh_update_caps(QZ_CAP_IS_MINING |
                             (quartz_wifi_is_connected() ? QZ_CAP_HAS_WIFI : 0));
 
-    /* Initialize PUF (hardware binding) — NO FALLBACK.
-     * If PUF fails, device refuses to mine. Period. */
-    int puf_rc = quartz_puf_init();
-    if (puf_rc != 0) {
+    /* v089.20: PUF identity was bound in app_main (early SRAM capture).
+     * Hard init failures halt here (display is ready by now). Drift holds
+     * the identity and only disables attestations for the session. */
+    if (s_puf_init_rc != 0) {
         ESP_LOGE(TAG, "PUF initialization FAILED — refusing to mine.");
         ESP_LOGE(TAG, "Device halting. Power-cycle to retry (unplug, wait 5s, replug).");
         /* Display error on screen if available */
@@ -1003,7 +1017,13 @@ static void mining_task(void *pvParameters) {
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
     }
-    ESP_LOGI(TAG, "PUF fingerprint: %s", quartz_puf_get_fingerprint());
+    if (quartz_puf_get_state() == QZ_PUF_ENROLLED) {
+        ESP_LOGI(TAG, "PUF fingerprint: %s", quartz_puf_get_fingerprint());
+    } else {
+        ESP_LOGW(TAG, "PUF state %d — attestations disabled this session.",
+                 (int)quartz_puf_get_state());
+        ESP_LOGW(TAG, "Serial 'puf reenroll' re-issues this chip's credential.");
+    }
 
     /* Initialize pool (solo mode by default) */
     quartz_pool_init();
@@ -1215,11 +1235,14 @@ static void mining_task(void *pvParameters) {
                     ESP_LOGI(TAG, "BLOCK FOUND! Nonce %llu", nonce);
                     s_blocks_found++;
 
-                    /* Generate PUF attestation for this block */
-                    uint8_t puf_resp[32];
-                    quartz_puf_mining_response(header, nonce, puf_resp);
-                    ESP_LOGI(TAG, "PUF attestation: %02x%02x%02x%02x...",
-                             puf_resp[0], puf_resp[1], puf_resp[2], puf_resp[3]);
+                    /* Generate PUF attestation for this block
+                     * (enrolled sessions only — zeroed otherwise) */
+                    uint8_t puf_resp[32] = {0};
+                    if (quartz_puf_get_state() == QZ_PUF_ENROLLED) {
+                        quartz_puf_mining_response(header, nonce, puf_resp);
+                        ESP_LOGI(TAG, "PUF attestation: %02x%02x%02x%02x...",
+                                 puf_resp[0], puf_resp[1], puf_resp[2], puf_resp[3]);
+                    }
 
                     /* Share block find with mesh peers */
                     quartz_mesh_share_found(header, nonce);
@@ -1389,6 +1412,17 @@ void app_main(void) {
 
     /* Initialize NVS */
     init_nvs();
+
+    /* v089.20: PUF FIRST — identity bound before anything touches the RTC
+     * NOINIT capture region. Was 5s into the deferred mining task (after
+     * display/OTA/WiFi) — the capture read post-runtime SRAM state and the
+     * identity churned per boot. Reconstruction drift holds the identity
+     * (attestations off for the session) instead of re-enrolling; hard
+     * errors halt at the mining startup below, where the display is ready. */
+    s_puf_init_rc = quartz_puf_init();
+    if (s_puf_init_rc != 0) {
+        ESP_LOGE(TAG, "PUF initialization FAILED — device will halt at mining startup.");
+    }
 
     /* v090: OTA updater — background task; checks the signed manifest on
      * boot + every 20th work poll. Waits for WiFi itself, verifies the

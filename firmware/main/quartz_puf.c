@@ -1,33 +1,41 @@
 /**
- * quartz_puf_bootloader.c — Early SRAM PUF Capture via RTC NOINIT
+ * quartz_puf.c — SRAM PUF Identity with Fuzzy Commitment (v2)
  *
- * HOW THIS WORKS:
+ * Identity scheme (2026-12-14, replaces the broken v1 stability-map scheme):
  *
- * ESP32 has several memory regions. Most are cleared by the bootloader
- * before app_main() runs. But RTC FAST MEMORY (.rtc_noinit section)
- * is special — it's NEVER cleared by software, only by power loss.
+ * The chip's SRAM power-on state (RTC NOINIT, 512 bytes) is the physical
+ * per-chip secret P. The device identity key K is RANDOM (128 bits, from
+ * hardware RNG at enrollment) — NOT derived from P. The binding works via
+ * a code-offset fuzzy commitment:
  *
- * On power-on reset (cold boot):
- *   RTC fast memory cells settle to undefined values determined by
- *   silicon manufacturing variations. This is genuine PUF entropy —
- *   unique per chip, unclonable, and cannot be read by any other device.
+ *   enrollment:  helper = rep(K) XOR P      (rep: each K bit repeated 32×)
+ *                key_hash  = SHA256(K)      (stored for reconstruction check)
+ *   each boot:   C' = P' XOR helper = rep(K) XOR (P' XOR P)
+ *                majority-decode C' per 32-bit group → K'
+ *                verify SHA256(K') == key_hash → key reconstructed
  *
- * On software/watchdog reset (warm boot):
- *   RTC fast memory retains whatever was written. Not useful for PUF.
+ * A drifted capture (temperature/voltage noise between boots) flips some
+ * bits of P' — majority voting over the 32 repetitions tolerates up to
+ * ~15 flips per group. FAIL-CLOSED: reconstruction failure NEVER re-enrolls
+ * (v1 silently minted a new identity per unstable boot — the bug). The
+ * identity is held; attestations are disabled for that session; the noise
+ * rate is logged for tuning. Manual escape: serial 'puf reenroll' re-issues
+ * the credential for THIS chip (new random K, same physical binding).
  *
- * STRATEGY:
- *   1. Declare a large buffer in .rtc_noinit — it captures raw power-on state
- *   2. On cold boot: hash the raw buffer → SRAM PUF sample
- *   3. On warm boot: use NVS helper data for reconstruction
- *   4. Mix in MAC address for additional chip binding
+ * WHY v1 FAILED (keep this receipt): v1 hashed ONE capture five times with
+ * different round-tags and treated hash-bit agreement as "stability" — the
+ * agreement rate measured was exactly the 6.25% chance level for 5-way
+ * hashing, so the enrolled key was ~17 chance bits plus zeros, and every
+ * cold boot failed reconstruction and re-enrolled a new identity.
  *
  * SECURITY:
- *   - RTC SRAM is on-die, not readable via JTAG when secure boot is on
- *   - Cannot be cloned — the values are physical transistor characteristics
- *   - Not stored in flash — exists only in powered SRAM cells
- *   - Fuzzy extractor handles bit drift from temperature/voltage changes
- *
- * This is the REAL hardware binding — not MAC address derivation.
+ *   - K never leaves SRAM, never crosses the wire. The submit payload
+ *     carries only per-block responses SHA256(header ‖ attest_key ‖ nonce ‖ salt),
+ *     unforgeable without K.
+ *   - Helper data (stored in flash) does not reveal K or P.
+ *   - Warm boots reconstruct trivially: the capture region retains the
+ *     previous power-on pattern (nothing in the firmware writes it), so
+ *     noise ≈ 0. No DEV mode needed.
  */
 
 #include "quartz_puf.h"
@@ -38,7 +46,9 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_mac.h"
+#include "esp_random.h"
 #include "nvs_flash.h"
+#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "mbedtls/sha256.h"
@@ -53,22 +63,17 @@ static const char *TAG = "QZ.PUF";
 
 /* === THE KEY TRICK: RTC NOINIT buffer ===
  *
- * RTC_NOINIT_ATTR places this in .rtc_noinit section in RTC FAST memory.
+ * RTC_NOINIT_ATTR places this in .rtc_noinit section in RTC memory.
  * The bootloader and CRT startup code DO NOT touch this section.
  * On power-on reset, it contains raw undefined SRAM values = PUF.
  *
- * We place TWO buffers:
- * 1. puf_capture: 512 bytes of raw RTC SRAM power-on state
- * 2. puf_marker: magic value to detect if we already captured
- *
- * We also declare a canary to detect if RTC memory was corrupted.
+ * Layout note: keep these declarations byte-identical across firmware
+ * versions — the identity is bound to the SRAM cells at these addresses.
  */
 
 #define PUF_CAPTURE_SIZE  512   /* Raw bytes from RTC SRAM */
 #define PUF_COLD_MAGIC    0xDEADBEEFCAFEBABEULL
 
-/* These MUST be global and in rtc_noinit — not static — so the linker
- * places them correctly. The volatile prevents optimization. */
 #ifdef ESP_PLATFORM
 RTC_NOINIT_ATTR volatile uint8_t  g_puf_capture[PUF_CAPTURE_SIZE];
 RTC_NOINIT_ATTR volatile uint64_t g_puf_cold_marker;
@@ -80,7 +85,8 @@ volatile uint32_t g_puf_capture_valid;
 #endif
 
 /* === Internal state === */
-static uint8_t s_puf_key[QZ_PUF_KEY_SIZE] = {0};
+static uint8_t s_id_key[QZ_PUF_ID_BYTES] = {0};    /* identity key — SRAM only */
+static uint8_t s_puf_key[QZ_PUF_KEY_SIZE] = {0};   /* attestation key — SRAM only */
 static qz_puf_state_t s_puf_state = QZ_PUF_UNENROLLED;
 static char s_fingerprint[17] = {0};
 static qz_puf_helper_t s_helper;
@@ -99,39 +105,23 @@ static void sha256_hash(const uint8_t *data, int len, uint8_t *out) {
 #endif
 }
 
-/* === Capture raw SRAM PUF from RTC NOINIT ===
+/* === Read the RTC NOINIT capture region ===
  *
- * This reads the power-on state of RTC fast memory cells.
- * MUST be called as early as possible in app_main().
+ * Read on EVERY boot:
+ *   Cold boot: genuine power-on SRAM state (the PUF).
+ *   Warm boot: the same cells retaining the previous pattern — nothing in
+ *   the firmware writes this region, so the sketch reconstructs identically.
  *
- * On cold boot: returns true with raw PUF data in buf
- * On warm boot: returns false (RTC memory was retained, not fresh)
+ * NEVER write to this region — any write would permanently perturb the
+ * physical pattern until the next power cycle.
  */
-static bool capture_rtc_sram_puf(uint8_t *buf, int len) {
+static void read_puf_capture(uint8_t *buf, int len) {
 #ifdef ESP_PLATFORM
     esp_reset_reason_t reason = esp_reset_reason();
-    bool is_cold_boot = (reason == ESP_RST_POWERON);
-
-    if (!is_cold_boot) {
-        /* Warm boot — RTC memory retained, not fresh PUF data */
-        ESP_LOGI(TAG, "Warm boot (reason=%d) — RTC SRAM not fresh", reason);
-        return false;
-    }
-
-    /* Cold boot — RTC NOINIT has genuine power-on SRAM state!
-     *
-     * The g_puf_capture buffer has been sitting in RTC fast memory
-     * since power-on. Nobody cleared it. These bytes represent the
-     * actual silicon power-on state of this specific chip.
-     *
-     * Read it immediately before anything else uses this memory. */
-
-    /* Read raw bytes from RTC NOINIT buffer */
     int copy_len = len < PUF_CAPTURE_SIZE ? len : PUF_CAPTURE_SIZE;
     for (int i = 0; i < copy_len; i++) {
         buf[i] = g_puf_capture[i];
     }
-    /* Fill remainder with hashed extension if needed */
     if (len > copy_len) {
         uint8_t hash_ext[32];
         sha256_hash((uint8_t *)g_puf_capture, PUF_CAPTURE_SIZE, hash_ext);
@@ -140,29 +130,21 @@ static bool capture_rtc_sram_puf(uint8_t *buf, int len) {
         }
     }
 
-    /* Mark that we've captured (so we know this boot's sample is consumed) */
-    g_puf_capture_valid = 0xCAFE;
-    g_puf_cold_marker = PUF_COLD_MAGIC;
-
-    /* Log first few bytes for debugging */
-    ESP_LOGI(TAG, "RTC SRAM PUF captured (%d bytes): %02x %02x %02x %02x %02x %02x %02x %02x ...",
+    ESP_LOGI(TAG, "SRAM capture (%d bytes, %s boot): %02x %02x %02x %02x %02x %02x %02x %02x ...",
              PUF_CAPTURE_SIZE,
+             reason == ESP_RST_POWERON ? "cold" : "warm",
              buf[0], buf[1], buf[2], buf[3],
              buf[4], buf[5], buf[6], buf[7]);
-
-    return true;
 #else
     memset(buf, 0xAA, len);
-    return true;
 #endif
 }
 
 /* === Mix PUF sample with chip-specific data ===
  *
- * The RTC SRAM PUF provides the primary entropy, but we also mix in:
- * - MAC address (stable, unique, adds chip identity)
- * This ensures even if RTC SRAM has low entropy on some chips,
- * the derived key is still chip-specific.
+ * The RTC SRAM pattern provides the physical per-chip component; mixing in
+ * the MAC binds the sketch to this specific chip (a helper blob transplanted
+ * to another chip decodes to garbage and fails closed).
  */
 static void mix_puf_with_chip(uint8_t *buf, int len) {
 #ifdef ESP_PLATFORM
@@ -188,7 +170,10 @@ static bool load_helper_data(qz_puf_helper_t *h) {
     esp_err_t err = nvs_get_blob(handle, PUF_KEY_HELPER, h, &needed);
     nvs_close(handle);
 
-    return (err == ESP_OK && needed == sizeof(*h) && h->enrolled);
+    /* v2 format only — a v1 blob (different size) is stale: re-enroll */
+    return (err == ESP_OK && needed == sizeof(*h)
+            && h->version == QZ_PUF_HELPER_VERSION
+            && h->rep_factor == QZ_PUF_REP_FACTOR);
 #else
     return false;
 #endif
@@ -209,108 +194,87 @@ static bool save_helper_data(const qz_puf_helper_t *h) {
 #endif
 }
 
-/* === Hash raw PUF to 256 bits === */
-static void hash_puf_sample(const uint8_t *raw, int raw_len, uint8_t out[QZ_PUF_KEY_SIZE]) {
-    sha256_hash(raw, raw_len, out);
+/* === Repetition encode: identity bit b → 32 codeword bits ===
+ *
+ * Codeword bit p encodes identity bit (p / QZ_PUF_REP_FACTOR).
+ * 128 bits × 32 repetitions = 4096 bits = 512 bytes.
+ */
+static void rep_encode(const uint8_t id_key[QZ_PUF_ID_BYTES],
+                       uint8_t codeword[QZ_PUF_HELPER_SIZE]) {
+    memset(codeword, 0, QZ_PUF_HELPER_SIZE);
+    for (int b = 0; b < QZ_PUF_ID_BYTES * 8; b++) {
+        if ((id_key[b / 8] >> (b % 8)) & 1) {
+            for (int j = 0; j < QZ_PUF_REP_FACTOR; j++) {
+                int p = b * QZ_PUF_REP_FACTOR + j;
+                codeword[p >> 3] |= (uint8_t)(1 << (p & 7));
+            }
+        }
+    }
 }
 
-/* === Enrollment === */
-static int enroll_puf(uint8_t puf_sample[QZ_PUF_KEY_SIZE]) {
+static int hamming(const uint8_t *a, const uint8_t *b, int len) {
+    int d = 0;
+    for (int i = 0; i < len; i++) {
+        uint8_t x = (uint8_t)(a[i] ^ b[i]);
+        while (x) { d += (x & 1); x >>= 1; }
+    }
+    return d;
+}
+
+/* === The 32-byte mining-attestation key, derived from the identity key.
+ * Lives only in SRAM; never stored, never transmitted. === */
+static void derive_attest_key(const uint8_t id_key[QZ_PUF_ID_BYTES],
+                              uint8_t out[QZ_PUF_KEY_SIZE]) {
+    uint8_t buf[QZ_PUF_ID_BYTES + 20];
+    memcpy(buf, id_key, QZ_PUF_ID_BYTES);
+    memcpy(buf + QZ_PUF_ID_BYTES, "quartz-puf-attest-v2", 20);
+    sha256_hash(buf, sizeof(buf), out);
+}
+
+static void set_fingerprint(const uint8_t id_key[QZ_PUF_ID_BYTES]) {
+    uint8_t fp_hash[QZ_PUF_KEY_SIZE];
+    sha256_hash(id_key, QZ_PUF_ID_BYTES, fp_hash);
+    for (int i = 0; i < 8; i++) {
+        sprintf(s_fingerprint + i * 2, "%02x", fp_hash[i]);
+    }
+    s_fingerprint[16] = '\0';
+}
+
+/* === Enrollment (first boot, or after an explicit 'puf reenroll') === */
+static int enroll_puf(const uint8_t *raw /*512B, MAC-mixed*/) {
 #ifdef ESP_PLATFORM
-    ESP_LOGI(TAG, "Enrolling SRAM PUF from RTC capture...");
+    ESP_LOGI(TAG, "Enrolling SRAM PUF identity (fuzzy commitment v2)...");
 
-    /* Collect multiple samples by hashing with different salts */
-    uint8_t samples[QZ_PUF_ENROLL_ROUNDS][QZ_PUF_KEY_SIZE];
-
-    for (int round = 0; round < QZ_PUF_ENROLL_ROUNDS; round++) {
-        /* Create slightly different input each round by appending round counter */
-        uint8_t buf[PUF_CAPTURE_SIZE + 4];
-        /* Re-read from RTC capture (still valid this boot) */
-        for (int i = 0; i < PUF_CAPTURE_SIZE; i++) {
-            buf[i] = g_puf_capture[i];
-        }
-        /* Also mix in MAC for each sample */
-        mix_puf_with_chip(buf, PUF_CAPTURE_SIZE);
-        /* Append round counter */
-        buf[PUF_CAPTURE_SIZE] = round;
-        buf[PUF_CAPTURE_SIZE + 1] = round * 7;
-        buf[PUF_CAPTURE_SIZE + 2] = round * 13;
-        buf[PUF_CAPTURE_SIZE + 3] = round * 31;
-
-        sha256_hash(buf, PUF_CAPTURE_SIZE + 4, samples[round]);
-
-        ESP_LOGI(TAG, "  Sample %d: %02x%02x%02x%02x...",
-                 round, samples[round][0], samples[round][1],
-                 samples[round][2], samples[round][3]);
+    /* Identity key: 128-bit from hardware RNG, mixed with this boot's
+     * capture (the radio may not be warm this early — the capture adds
+     * physical entropy). */
+    uint8_t id_key[QZ_PUF_ID_BYTES];
+    esp_fill_random(id_key, sizeof(id_key));
+    for (int i = 0; i < QZ_PUF_ID_BYTES; i++) {
+        id_key[i] ^= raw[i * 2];
     }
 
-    /* Build stability map from multiple samples */
+    /* Code-offset sketch: helper = rep(id_key) XOR capture */
+    uint8_t codeword[QZ_PUF_HELPER_SIZE];
+    rep_encode(id_key, codeword);
+
     memset(&s_helper, 0, sizeof(s_helper));
-
-    for (int byte_idx = 0; byte_idx < QZ_PUF_KEY_SIZE; byte_idx++) {
-        uint8_t stable_mask = 0;
-        uint8_t stable_val = 0;
-
-        for (int bit = 0; bit < 8; bit++) {
-            bool all_same = true;
-            bool first_val = (samples[0][byte_idx] >> bit) & 1;
-
-            for (int round = 1; round < QZ_PUF_ENROLL_ROUNDS; round++) {
-                if (((samples[round][byte_idx] >> bit) & 1) != first_val) {
-                    all_same = false;
-                    break;
-                }
-            }
-
-            if (all_same) {
-                stable_mask |= (1 << bit);
-                if (first_val) stable_val |= (1 << bit);
-            }
-        }
-
-        s_helper.stability_map[byte_idx] = stable_mask;
-        s_puf_key[byte_idx] = stable_val & stable_mask;
+    s_helper.version = QZ_PUF_HELPER_VERSION;
+    s_helper.rep_factor = QZ_PUF_REP_FACTOR;
+    esp_fill_random(s_helper.challenge_salt, QZ_PUF_SALT_SIZE);
+    sha256_hash(id_key, QZ_PUF_ID_BYTES, s_helper.key_hash);
+    for (int i = 0; i < QZ_PUF_HELPER_SIZE; i++) {
+        s_helper.helper_data[i] = raw[i] ^ codeword[i];
     }
-
-    /* Count stable bits */
-    int stable_bits = 0;
-    for (int i = 0; i < QZ_PUF_KEY_SIZE; i++) {
-        for (int b = 0; b < 8; b++) {
-            if (s_helper.stability_map[i] & (1 << b)) stable_bits++;
-        }
-    }
-    ESP_LOGI(TAG, "Stable bits: %d / %d (%.1f%%)",
-             stable_bits, QZ_PUF_KEY_SIZE * 8,
-             (float)stable_bits / (QZ_PUF_KEY_SIZE * 8) * 100);
-
-    /* Helper mask for reconstruction */
-    for (int i = 0; i < QZ_PUF_KEY_SIZE; i++) {
-        s_helper.helper_mask[i] = samples[0][i] ^ s_puf_key[i];
-    }
-
-    /* Hash of enrolled key */
-    sha256_hash(s_puf_key, QZ_PUF_KEY_SIZE, s_helper.enrolled_hash);
-
-    /* Random salt (use RTC SRAM entropy for this too) */
-    for (int i = 0; i < 16; i++) {
-        s_helper.challenge_salt[i] = g_puf_capture[i * 31 + 7];
-    }
-
-    s_helper.enrolled = true;
 
     if (!save_helper_data(&s_helper)) {
         ESP_LOGE(TAG, "Failed to save PUF helper data to NVS");
         return -1;
     }
 
-    /* Compute fingerprint */
-    uint8_t fp_hash[32];
-    sha256_hash(s_puf_key, QZ_PUF_KEY_SIZE, fp_hash);
-    for (int i = 0; i < 8; i++) {
-        sprintf(s_fingerprint + i * 2, "%02x", fp_hash[i]);
-    }
-    s_fingerprint[16] = '\0';
-
+    memcpy(s_id_key, id_key, QZ_PUF_ID_BYTES);
+    derive_attest_key(id_key, s_puf_key);
+    set_fingerprint(id_key);
     ESP_LOGI(TAG, "PUF enrolled! Fingerprint: %s", s_fingerprint);
     s_puf_state = QZ_PUF_ENROLLED;
     return 0;
@@ -319,154 +283,110 @@ static int enroll_puf(uint8_t puf_sample[QZ_PUF_KEY_SIZE]) {
 #endif
 }
 
+/* === Reconstruction (every boot with valid v2 helper data) === */
+static int reconstruct_puf(const uint8_t *raw /*512B, MAC-mixed*/) {
+    /* C' = capture ⊕ helper = rep(K) ⊕ (P' ⊕ P) */
+    uint8_t cprime[QZ_PUF_HELPER_SIZE];
+    for (int i = 0; i < QZ_PUF_HELPER_SIZE; i++) {
+        cprime[i] = raw[i] ^ s_helper.helper_data[i];
+    }
+
+    /* Majority-decode: identity bit b = majority over its 32 repetitions.
+     * A single flipped SRAM bit flips exactly one repetition of one key
+     * bit — majority tolerates up to 15 flipped repetitions per group. */
+    uint8_t id_key[QZ_PUF_ID_BYTES];
+    memset(id_key, 0, sizeof(id_key));
+    for (int b = 0; b < QZ_PUF_ID_BYTES * 8; b++) {
+        int ones = 0;
+        for (int j = 0; j < QZ_PUF_REP_FACTOR; j++) {
+            int p = b * QZ_PUF_REP_FACTOR + j;
+            ones += (cprime[p >> 3] >> (p & 7)) & 1;
+        }
+        if (ones > (QZ_PUF_REP_FACTOR / 2)) {
+            id_key[b / 8] |= (uint8_t)(1 << (b % 8));
+        }
+    }
+
+    /* Verify against the stored hash — FAIL-CLOSED on mismatch */
+    uint8_t check[QZ_PUF_KEY_SIZE];
+    sha256_hash(id_key, QZ_PUF_ID_BYTES, check);
+    if (memcmp(check, s_helper.key_hash, QZ_PUF_KEY_SIZE) != 0) {
+        ESP_LOGE(TAG, "PUF reconstruction FAILED — identity HELD, not re-enrolling.");
+        ESP_LOGE(TAG, "SRAM pattern drifted beyond the repetition code's tolerance.");
+        ESP_LOGE(TAG, "Attestations disabled this session. Manual reset: 'puf reenroll'");
+        return -1;
+    }
+
+    /* Measure the real inter-boot SRAM noise (drives rep-factor tuning) */
+    uint8_t codeword[QZ_PUF_HELPER_SIZE];
+    rep_encode(id_key, codeword);
+    int flips = hamming(cprime, codeword, QZ_PUF_HELPER_SIZE);
+    ESP_LOGI(TAG, "PUF noise vs enrollment: %d / %d bits (%.2f%%)",
+             flips, QZ_PUF_HELPER_SIZE * 8,
+             (float)flips / (QZ_PUF_HELPER_SIZE * 8) * 100.0f);
+
+    memcpy(s_id_key, id_key, QZ_PUF_ID_BYTES);
+    derive_attest_key(id_key, s_puf_key);
+    set_fingerprint(id_key);
+    ESP_LOGI(TAG, "PUF ready! Fingerprint: %s", s_fingerprint);
+    s_puf_state = QZ_PUF_ENROLLED;
+    return 0;
+}
+
 /* === Public API === */
 
 int quartz_puf_init(void) {
 #ifdef ESP_PLATFORM
-    ESP_LOGI(TAG, "Initializing SRAM PUF (RTC NOINIT method)...");
+    ESP_LOGI(TAG, "Initializing SRAM PUF (fuzzy commitment v2)...");
 
-    esp_reset_reason_t reason = esp_reset_reason();
-    bool cold_boot = (reason == ESP_RST_POWERON);
-
-    ESP_LOGI(TAG, "Reset reason: %d (%s)", reason, cold_boot ? "COLD" : "WARM");
-
-    /* Try to load existing helper data from NVS */
+    /* Load helper if present (v2 format only — a v1 blob is stale) */
     memset(&s_helper, 0, sizeof(s_helper));
     bool has_helper = load_helper_data(&s_helper);
 
-    if (cold_boot) {
-        /* COLD BOOT: We have fresh RTC SRAM PUF data! */
-        uint8_t raw_puf[PUF_CAPTURE_SIZE];
+    /* Read the capture region on EVERY boot — this must run before anything
+     * else in app_main can touch the RTC NOINIT region. */
+    uint8_t raw[PUF_CAPTURE_SIZE];
+    read_puf_capture(raw, PUF_CAPTURE_SIZE);
+    mix_puf_with_chip(raw, PUF_CAPTURE_SIZE);
 
-        bool captured = capture_rtc_sram_puf(raw_puf, PUF_CAPTURE_SIZE);
-
-        if (captured) {
-            /* Mix with chip MAC for additional binding */
-            mix_puf_with_chip(raw_puf, PUF_CAPTURE_SIZE);
-
-            /* Hash to 256-bit PUF sample */
-            uint8_t puf_sample[QZ_PUF_KEY_SIZE];
-            hash_puf_sample(raw_puf, PUF_CAPTURE_SIZE, puf_sample);
-
-            ESP_LOGI(TAG, "Fresh RTC SRAM PUF: %02x%02x%02x%02x%02x%02x%02x%02x",
-                     puf_sample[0], puf_sample[1], puf_sample[2], puf_sample[3],
-                     puf_sample[4], puf_sample[5], puf_sample[6], puf_sample[7]);
-
-            if (has_helper) {
-                /* We have enrollment data — verify the fresh sample matches */
-                /* Use the raw RTC sample with helper mask */
-                uint8_t candidate[QZ_PUF_KEY_SIZE];
-                for (int i = 0; i < QZ_PUF_KEY_SIZE; i++) {
-                    candidate[i] = puf_sample[i] ^ s_helper.helper_mask[i];
-                    candidate[i] &= s_helper.stability_map[i];
-                }
-
-                uint8_t check[32];
-                sha256_hash(candidate, QZ_PUF_KEY_SIZE, check);
-
-                if (memcmp(check, s_helper.enrolled_hash, QZ_PUF_KEY_SIZE) == 0) {
-                    ESP_LOGI(TAG, "PUF verified from fresh RTC SRAM (exact match)!");
-                    memcpy(s_puf_key, candidate, QZ_PUF_KEY_SIZE);
-                    goto puf_done;
-                }
-
-                /* Try 1-bit error correction on the fresh RTC sample.
-                 * RTC SRAM can drift slightly between cold boots due to
-                 * temperature/voltage changes — that's normal PUF noise. */
-                ESP_LOGI(TAG, "Fresh sample needs correction, trying 1-bit...");
-
-                for (int byte_idx = 0; byte_idx < QZ_PUF_KEY_SIZE; byte_idx++) {
-                    uint8_t stable = s_helper.stability_map[byte_idx];
-                    if (!stable) continue;
-
-                    for (int bit = 0; bit < 8; bit++) {
-                        if (!(stable & (1 << bit))) continue;
-
-                        uint8_t trial[QZ_PUF_KEY_SIZE];
-                        memcpy(trial, candidate, QZ_PUF_KEY_SIZE);
-                        trial[byte_idx] ^= (1 << bit);
-
-                        sha256_hash(trial, QZ_PUF_KEY_SIZE, check);
-                        if (memcmp(check, s_helper.enrolled_hash, QZ_PUF_KEY_SIZE) == 0) {
-                            ESP_LOGI(TAG, "PUF verified (1-bit correction at byte %d bit %d)!",
-                                     byte_idx, bit);
-                            memcpy(s_puf_key, trial, QZ_PUF_KEY_SIZE);
-                            goto puf_done;
-                        }
-                    }
-                }
-
-                /* Correction failed — re-enroll with this cold boot's sample.
-                 * This is safe: we're on a cold boot with fresh RTC SRAM. */
-                ESP_LOGW(TAG, "RTC sample drifted beyond 1-bit. Re-enrolling...");
-            }
-
-            /* Either no helper data or mismatch → enroll fresh */
-            return enroll_puf(puf_sample);
-        }
+    if (!has_helper) {
+        ESP_LOGI(TAG, "No v2 enrollment — binding a fresh identity to this chip");
+        return enroll_puf(raw);
+    }
+    if (reconstruct_puf(raw) == 0) {
+        return 0;
     }
 
-    /* WARM BOOT: In production, refuse (cold boot only).
-     * In development (QUARTZ_PUF_STRICT=0), re-enroll using the
-     * existing enrolled data. This allows USB flashing without
-     * physical power cycling. Production builds set QUARTZ_PUF_STRICT=1. */
-#ifndef QUARTZ_PUF_STRICT
-#define QUARTZ_PUF_STRICT 0
-#endif
-    if (!cold_boot) {
-#if QUARTZ_PUF_STRICT
-        if (has_helper) {
-            ESP_LOGE(TAG, "Warm boot detected. RTC SRAM not fresh.");
-            ESP_LOGE(TAG, "Refusing to derive PUF key from public data.");
-            ESP_LOGE(TAG, "Power-cycle required: unplug USB, wait 5s, replug.");
-        } else {
-            ESP_LOGE(TAG, "Warm boot with no enrollment. Power-cycle for cold boot.");
-        }
-        s_puf_state = QZ_PUF_ERROR;
-        return -1;
-#else
-        /* v089.13: a warm boot cannot re-derive the PUF key from physics
-         * (RTC SRAM is stale), and storing the key would defeat the PUF.
-         * Report honestly instead of fingerprinting a zeroed key buffer
-         * (every warm-booted board reported SHA-256(zeros) as its "unique"
-         * identity). Mining and payments are unaffected; hardware
-         * attestation is off this session. */
-        ESP_LOGW(TAG, "Warm boot (DEV MODE) — RTC SRAM stale, PUF key not available");
-        if (has_helper) {
-            ESP_LOGW(TAG, "Enrollment data present but unrestorable without a power cycle");
-            ESP_LOGW(TAG, "Hardware attestation DISABLED this session (dev mode)");
-            snprintf(s_fingerprint, sizeof(s_fingerprint), "dev-mode");
-            s_puf_state = QZ_PUF_DEV;
-            return 0;
-        } else {
-            ESP_LOGE(TAG, "Warm boot with no enrollment data. Power-cycle needed.");
-            s_puf_state = QZ_PUF_ERROR;
-            return -1;
-        }
-#endif
-    }
-
-    /* Cold boot but RTC capture failed — shouldn't happen, but fail hard */
-    ESP_LOGE(TAG, "Cold boot but RTC SRAM capture failed. Hardware fault?");
-    s_puf_state = QZ_PUF_ERROR;
-    return -1;
-
-puf_done:
-    {
-        uint8_t fp_hash[32];
-        sha256_hash(s_puf_key, QZ_PUF_KEY_SIZE, fp_hash);
-        for (int i = 0; i < 8; i++) {
-            sprintf(s_fingerprint + i * 2, "%02x", fp_hash[i]);
-        }
-        s_fingerprint[16] = '\0';
-        ESP_LOGI(TAG, "PUF ready! Fingerprint: %s", s_fingerprint);
-        s_puf_state = QZ_PUF_ENROLLED;
-    }
+    /* FAIL-CLOSED: the identity is held (helper untouched), no re-enroll.
+     * Mining continues with attestations off; the failure is logged. */
+    snprintf(s_fingerprint, sizeof(s_fingerprint), "drifted");
+    s_puf_state = QZ_PUF_DRIFTED;
     return 0;
 #else
     memset(s_puf_key, 0xAA, QZ_PUF_KEY_SIZE);
     s_puf_state = QZ_PUF_ENROLLED;
     return 0;
+#endif
+}
+
+/* === Manual credential re-issue (serial 'puf reenroll') ===
+ * Erases the sketch; the NEXT boot enrolls a fresh random identity key
+ * bound to this chip's SRAM pattern. The chip binding survives; the
+ * fingerprint changes (new random key) — a re-credential event for the
+ * P2 registry's provenance chain. */
+int quartz_puf_force_reenroll(void) {
+#ifdef ESP_PLATFORM
+    nvs_handle_t handle;
+    if (nvs_open(PUF_NVS_NS, NVS_READWRITE, &handle) != ESP_OK) return -1;
+    nvs_erase_key(handle, PUF_KEY_HELPER);
+    nvs_commit(handle);
+    nvs_close(handle);
+    memset(&s_helper, 0, sizeof(s_helper));
+    s_puf_state = QZ_PUF_UNENROLLED;
+    ESP_LOGW(TAG, "PUF sketch erased — rebooting to enroll a fresh credential.");
+    return 0;
+#else
+    return -1;
 #endif
 }
 
@@ -481,6 +401,9 @@ void quartz_puf_mining_response(
     uint8_t response[32]
 ) {
 #ifdef ESP_PLATFORM
+    memset(response, 0, 32);
+    if (s_puf_state != QZ_PUF_ENROLLED) return;   /* attestations off */
+
     mbedtls_sha256_context ctx;
     mbedtls_sha256_init(&ctx);
     mbedtls_sha256_starts(&ctx, 0);
@@ -490,7 +413,7 @@ void quartz_puf_mining_response(
     }
     mbedtls_sha256_update(&ctx, s_puf_key, QZ_PUF_KEY_SIZE);
     mbedtls_sha256_update(&ctx, (uint8_t *)&nonce, sizeof(nonce));
-    mbedtls_sha256_update(&ctx, s_helper.challenge_salt, 16);
+    mbedtls_sha256_update(&ctx, s_helper.challenge_salt, QZ_PUF_SALT_SIZE);
 
     mbedtls_sha256_finish(&ctx, response);
     mbedtls_sha256_free(&ctx);
