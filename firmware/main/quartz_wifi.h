@@ -102,7 +102,8 @@ int quartz_mining_get_work_for(const char *address, qz_block_template_t *tmpl);
  * Submit a found block (nonce that meets target).
  * Returns QZ_OK if accepted by node.
  */
-int quartz_mining_submit(const char *job_id, uint64_t nonce, const uint8_t header[80]);
+int quartz_mining_submit(const char *job_id, uint64_t nonce, const uint8_t header[80],
+                         const uint8_t *gate_states);
 
 /**
  * Check if the node is reachable.

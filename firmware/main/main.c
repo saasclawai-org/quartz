@@ -80,6 +80,9 @@ static float s_payment_amount = 0.1f;  /* default QR amount */
 
 /* Button state */
 static bool btn_a_pressed = false;
+/* v089.21: the device mining key (eFuse user key) for the keyed gates */
+static uint8_t s_mine_key[32] = {0};
+static bool s_mine_key_ok = false;
 static bool btn_b_pressed = false;
 static bool btn_c_pressed = false;
 static uint32_t btn_last_read_sec = 0;
@@ -553,6 +556,18 @@ static void quartz_serial_command(const char *cmd)
         } else {
             ESP_LOGE(TAG, "PUF re-enroll failed (NVS error).");
         }
+    } else if (strcasecmp(cmd, "devkey") == 0) {
+        if (s_mine_key_ok) {
+            char khex[65];
+            for (int i = 0; i < 32; i++) {
+                snprintf(khex + i * 2, 3, "%02x", s_mine_key[i]);
+            }
+            khex[64] = '\0';
+            ESP_LOGI(TAG, "Device mining key: %s", khex);
+            ESP_LOGI(TAG, "Register this key with the hardware track to enable keyed verification.");
+        } else {
+            ESP_LOGW(TAG, "No device mining key loaded.");
+        }
     } else if (strcasecmp(cmd, "ble on") == 0) {
         if (!quartz_wallet_is_backup_confirmed()) {
             ESP_LOGI(TAG, "BLE already on (setup mode) — pair as \"Quartz-Miner\"");
@@ -716,6 +731,16 @@ static void mining_task(void *pvParameters) {
         ESP_LOGE(TAG, "Device may be tampered — refusing to mine");
         vTaskDelete(NULL);
         return;
+    }
+
+    /* v089.21: load the device mining key for the keyed CrystalHash gates.
+     * The key was burned into eFuse at first boot (supply-chain provisioning)
+     * and is registered with the seed by the hardware track. */
+    if (quartz_efuse_get_key(s_mine_key) == QZ_OK) {
+        s_mine_key_ok = true;
+        ESP_LOGI(TAG, "Device mining key loaded — keyed gates active");
+    } else {
+        ESP_LOGW(TAG, "No device mining key — submits will fail keyed verification");
     }
 
     /* Show device identity */
@@ -1138,6 +1163,7 @@ static void mining_task(void *pvParameters) {
         char     job_id[32];
         uint64_t nonce;
         uint8_t  header[80];
+        uint8_t  gate_states[CRYSTALHASH_GATE_STATES_SIZE];
         uint32_t height;
         uint32_t last_try;
     } pend = {0};
@@ -1200,7 +1226,8 @@ static void mining_task(void *pvParameters) {
                 pend.valid = false;
             } else if (quartz_wifi_is_connected() && (now - pend.last_try) >= 5) {
                 pend.last_try = now;
-                int rc = quartz_mining_submit(pend.job_id, pend.nonce, pend.header);
+                int rc = quartz_mining_submit(pend.job_id, pend.nonce, pend.header,
+                                              pend.gate_states);
                 if (rc == 0) {
                     ESP_LOGI(TAG, "Stashed block #%u ACCEPTED after retry (+42 QZ)", pend.height);
                     pend.valid = false;
@@ -1210,7 +1237,8 @@ static void mining_task(void *pvParameters) {
             }
         }
 
-        crystal_hash_v2(header, nonce, hash, scratchpad, true);
+        uint8_t gate_states[CRYSTALHASH_GATE_STATES_SIZE];
+        crystal_hash_v2(header, nonce, hash, scratchpad, s_mine_key, gate_states);
 
         s_hash_count++;
 
@@ -1249,7 +1277,7 @@ static void mining_task(void *pvParameters) {
 
                     /* Submit to node (v071: stash for retry if offline or submit fails) */
                     if (quartz_wifi_is_connected()) {
-                        int rc = quartz_mining_submit(tmpl.job_id, nonce, header);
+                        int rc = quartz_mining_submit(tmpl.job_id, nonce, header, gate_states);
                         if (rc == 0) {
                             ESP_LOGI(TAG, "Block submitted and accepted!");
                         } else {
@@ -1258,6 +1286,7 @@ static void mining_task(void *pvParameters) {
                             strlcpy(pend.job_id, tmpl.job_id, sizeof(pend.job_id));
                             pend.nonce = nonce;
                             memcpy(pend.header, header, 80);
+                            memcpy(pend.gate_states, gate_states, CRYSTALHASH_GATE_STATES_SIZE);
                             pend.height = tmpl.height;
                             pend.last_try = now;
                         }
@@ -1268,6 +1297,7 @@ static void mining_task(void *pvParameters) {
                         strlcpy(pend.job_id, tmpl.job_id, sizeof(pend.job_id));
                         pend.nonce = nonce;
                         memcpy(pend.header, header, 80);
+                        memcpy(pend.gate_states, gate_states, CRYSTALHASH_GATE_STATES_SIZE);
                         pend.height = tmpl.height;
                         pend.last_try = now;
                     }
@@ -1336,7 +1366,7 @@ static void mining_task(void *pvParameters) {
                 uint64_t m_nonce;
                 if (quartz_mesh_get_found(m_header, &m_nonce) == 0) {
                     ESP_LOGI(TAG, "📡 Relaying mesh peer's block to node (nonce %llu)", m_nonce);
-                    int rc = quartz_mining_submit("mesh", m_nonce, m_header);
+                    int rc = quartz_mining_submit("mesh", m_nonce, m_header, NULL);
                     if (rc == 0) {
                         ESP_LOGI(TAG, "✅ Mesh block relayed successfully!");
                     } else {

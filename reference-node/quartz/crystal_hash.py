@@ -236,7 +236,9 @@ def crystal_hash_verify(header_bytes: bytes, nonce: int) -> bytes:
 
 def crystal_hash_firmware(header_bytes: bytes, nonce: int,
                           scratchpad_size: int = SCRATCHPAD_SIZE,
-                          software_hmac_fallback: bool = True) -> bytes:
+                          software_hmac_fallback: bool = True,
+                          device_key: Optional[bytes] = None,
+                          gate_states_out: Optional[list] = None) -> bytes:
     """CrystalHash v2 — FIRMWARE-EXACT reimplementation (2026-12-11).
 
     Replicates quartz.c crystal_hash_v2 byte-for-byte for boards WITHOUT
@@ -288,14 +290,19 @@ def crystal_hash_firmware(header_bytes: bytes, nonce: int,
         state = bytearray(a ^ b for a, b in zip(state, sl))
         state = bytearray(hashlib.sha256(bytes(state)).digest())
         if round_num % HMAC_INTERVAL == (HMAC_INTERVAL - 1):
-            # Software fallback (classic boards, HAS_HW_HMAC=0):
-            #   sha256(state || round_le) XOR'd in.
-            # use_efuse boards WITHOUT a provisioned eFuse key: esp_hmac
-            # fails -> NO injection at all (software_hmac_fallback=False
-            # replicates that path). S3 boards WITH a provisioned key use
-            # the eFuse HMAC — unreproducible server-side (P2 closes it).
-            if software_hmac_fallback:
-                fb = hashlib.sha256(bytes(state) + struct.pack('<I', round_num)).digest()
+            # v089.21 keyed gate: HMAC-SHA256(device_key, state || round_le)
+            # when a registered device key is provided — the seed verifies
+            # the chain against its key registry. Without a device key, the
+            # legacy keyless software fallback applies (unkeyed rollout).
+            hmac_input = bytes(state) + struct.pack('<I', round_num)
+            fb = None
+            if device_key is not None:
+                fb = hmac.new(device_key, hmac_input, hashlib.sha256).digest()
+                if gate_states_out is not None:
+                    gate_states_out.append(fb.hex())
+            elif software_hmac_fallback:
+                fb = hashlib.sha256(hmac_input).digest()
+            if fb is not None:
                 state = bytearray(a ^ b for a, b in zip(state, fb))
 
     # Phase 4: FINALIZE

@@ -38,7 +38,7 @@ typedef int qz_err_t;
 
 
 #define QUARTZ_VERSION          1
-#define FW_VERSION_STRING      "v089.20"
+#define FW_VERSION_STRING      "v089.21"
 #define QUARTZ_BLOCK_TIME_SEC   120
 #define QUARTZ_DIFFICULTY_BITS  20      /* starting difficulty */
 #define QUARTZ_RETARGET_PERIOD  144     /* blocks between retargets */
@@ -93,35 +93,33 @@ typedef struct __attribute__((packed)) {
 #define CRYSTALHASH_HMAC_CALLS     (CRYSTALHASH_MIXING_ROUNDS / CRYSTALHASH_HMAC_INTERVAL) /* 8 */
 
 /**
- * Compute CrystalHash v2 for a block header.
+ * Compute CrystalHash v2 for a block header (v089.21 — keyed gates).
  *
- * v2 interleaves the eFuse HMAC key into the hash computation itself.
- * Every 8 rounds, the hash state is mixed through HMAC-SHA256(key, state)
- * where the key lives in eFuse BLOCK6 — physically unreadable.
+ * The mixing gate fires every 8 rounds with a keyed HMAC-SHA256 over the
+ * device's registered mining key (burned into eFuse at first boot). The 8
+ * gate outputs are emitted with the block — the seed recomputes the chain
+ * with the registered key and rejects blocks whose gates don't match.
+ * A GPU/emulator without the key cannot produce the chain: after round 7
+ * the state is unknowable without it.
  *
- * This makes it impossible to compute the hash on a GPU. Each nonce
- * attempt requires 8 round-trips through the ESP32's hardware HMAC
- * engine. GPU speed becomes irrelevant; the ESP32 HMAC throughput
- * is the bottleneck.
- *
- * Attack analysis:
- *   GPU + 0 ESP32 = cannot mine (no eFuse key)
- *   GPU + 1 ESP32 = ESP32 speed (HMAC bottleneck)
- *   GPU + 10 ESP32 = 10× ESP32 speed (but 10× hardware cost)
+ * Attack analysis (with seed-side key verification):
+ *   GPU + 0 ESP32 = cannot mine (no registered key)
+ *   GPU + 1 ESP32 = 1 board's worth of hashrate (the key lives in the board)
+ *   GPU + N ESP32 = N boards' worth (buying hardware = honest mining)
  *   Advantage of GPU over honest ESP32 miner = ZERO
  *
- * @param header       80-byte block header
- * @param nonce        8-byte nonce
- * @param out          32-byte output hash
- * @param scratchpad   256KB scratchpad buffer (PSRAM)
- * @param use_efuse    If true, use hardware eFuse HMAC (normal operation)
- *                     If false, skip HMAC steps (verification only)
+ * @param header           80-byte block header
+ * @param nonce            8-byte nonce
+ * @param out              32-byte output hash
+ * @param scratchpad       scratchpad buffer (16KB LITE / 256KB PSRAM)
+ * @param device_key       32-byte registered mining key (eFuse user key)
+ * @param gate_states_out  8x32-byte gate outputs emitted with the block (may be NULL)
  */
 void crystal_hash_v2(const uint8_t *header, uint64_t nonce,
-                     uint8_t out[32], uint8_t *scratchpad, bool use_efuse);
+                     uint8_t out[32], uint8_t *scratchpad,
+                     const uint8_t device_key[32], uint8_t *gate_states_out);
 
-/* Legacy v1 alias for compatibility */
-#define crystal_hash(header, nonce, out, scratchpad) crystal_hash_v2(header, nonce, out, scratchpad, true)
+#define CRYSTALHASH_GATE_STATES_SIZE (CRYSTALHASH_HMAC_CALLS * 32)
 
 /**
  * Check if a hash meets the difficulty target.

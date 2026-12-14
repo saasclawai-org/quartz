@@ -164,6 +164,12 @@ bool quartz_efuse_is_provisioned(void);
 qz_err_t quartz_efuse_provision(uint8_t key_out[32]);
 
 /**
+ * Read the provisioned device key from eFuse (user-key block).
+ * @return QZ_OK on success, QZ_ERR_INVALID if not provisioned
+ */
+qz_err_t quartz_efuse_get_key(uint8_t key_out[32]);
+
+/**
  * Create a birth certificate after eFuse provisioning.
  *
  * Steps:

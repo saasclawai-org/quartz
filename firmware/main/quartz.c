@@ -3,22 +3,47 @@
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_cpu.h"
-/* HMAC peripheral only on ESP32-S3/C3 */
-#if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C3
-#include "esp_hmac.h"
-#define HAS_HW_HMAC 1
-#else
-#define HAS_HW_HMAC 0
 #include "mbedtls/sha256.h"
-#endif
 #include "string.h"
 
+/* v089.21: the mixing gate uses a software keyed HMAC (HMAC-SHA256 with the
+ * device's registered mining key) on ALL boards — uniform and seed-verifiable.
+ * The esp_hmac hardware path (S3/C3, key never in RAM) is a deferred
+ * hardening: the eFuse-block ↔ HMAC-key mapping must be verified first. */
+
 static const char *TAG = "QUARTZ";
+
+/* === Keyed HMAC-SHA256 (RFC 2104) — the mixing gate (v089.21) ===
+ * Software on all boards: the key is the device's registered mining key
+ * (eFuse user key, read into SRAM at boot). Remote attackers can't obtain
+ * it; local extraction is 1:1 per owned board. The esp_hmac hardware path
+ * (key never in RAM) is a deferred hardening. */
+static void mining_gate_hmac(const uint8_t key[32], const uint8_t *msg,
+                             int msglen, uint8_t out[32]) {
+    uint8_t ipad[64], opad[64], inner[32], buf[96];
+    memset(ipad, 0x36, sizeof(ipad));
+    memset(opad, 0x5c, sizeof(opad));
+    for (int i = 0; i < 64; i++) {
+        ipad[i] ^= key[i % 32];
+        opad[i] ^= key[i % 32];
+    }
+    mbedtls_sha256_context ctx;
+    mbedtls_sha256_init(&ctx);
+    mbedtls_sha256_starts(&ctx, 0);
+    mbedtls_sha256_update(&ctx, ipad, 64);
+    mbedtls_sha256_update(&ctx, msg, msglen);
+    mbedtls_sha256_finish(&ctx, inner);
+    mbedtls_sha256_free(&ctx);
+    memcpy(buf, opad, 64);
+    memcpy(buf + 64, inner, 32);
+    mbedtls_sha256(buf, 96, out, 0);
+}
 
 /* --- CrystalHash v2 Implementation (Hardware-Bound) --- */
 
 void crystal_hash_v2(const uint8_t *header, uint64_t nonce,
-                     uint8_t out[32], uint8_t *scratchpad, bool use_efuse)
+                     uint8_t out[32], uint8_t *scratchpad,
+                     const uint8_t device_key[32], uint8_t *gate_states_out)
 {
     /*
      * CrystalHash v2 — eFuse HMAC interleaved into hash rounds.
@@ -90,48 +115,36 @@ extern int g_scratchpad_size;
         mbedtls_sha256(state, 32, tmp, 0);
         memcpy(state, tmp, 32);
 
-        /* *** HARDWARE GATE ***
-         * Every 8th round: inject eFuse HMAC.
+        /* *** KEYED GATE (v089.21) ***
+         * Every 8th round: inject a keyed HMAC with this board's registered
+         * mining key. The gate output is recorded and emitted with the
+         * block — the seed recomputes the chain with the registered key
+         * and rejects blocks whose gates don't match. A GPU/emulator
+         * without the key cannot produce the chain: after round 7 the
+         * state is unknowable without it.
          *
-         * The eFuse key in BLOCK6 is physically unreadable.
-         * Only the hardware HMAC engine can use it.
-         * A GPU computing this hash would freeze here — it literally
-         * cannot produce the HMAC without the ESP32 silicon.
-         *
-         * This is called 8 times per nonce attempt, making the ESP32
-         * the rate limiter, not the GPU.
+         * 8 calls per nonce attempt — the ESP32 is the rate limiter,
+         * not the GPU.
          */
         if (round % CRYSTALHASH_HMAC_INTERVAL == (CRYSTALHASH_HMAC_INTERVAL - 1)) {
-            if (use_efuse) {
-                /* Build HMAC input: state (32 bytes) || round_num (4 bytes) */
-                uint8_t hmac_input[36];
-                memcpy(hmac_input, state, 32);
-                uint32_t round_le = round;
-                memcpy(hmac_input + 32, &round_le, 4);
+            /* Build HMAC input: state (32 bytes) || round_num (4 bytes) */
+            uint8_t hmac_input[36];
+            memcpy(hmac_input, state, 32);
+            uint32_t round_le = round;
+            memcpy(hmac_input + 32, &round_le, 4);
 
-                /* Hardware HMAC — key never leaves eFuse */
-                uint8_t hmac_out[32];
-#if HAS_HW_HMAC
-                esp_err_t ret = esp_hmac_calculate(HMAC_KEY0, hmac_input, 36, hmac_out);
-                if (ret == ESP_OK) {
-#else
-                {
-                    /* Software fallback for original ESP32 (no HMAC peripheral) */
-                    mbedtls_sha256_context ctx;
-                    mbedtls_sha256_init(&ctx);
-                    mbedtls_sha256_starts(&ctx, 0);
-                    mbedtls_sha256_update(&ctx, hmac_input, 36);
-                    mbedtls_sha256_finish(&ctx, hmac_out);
-                    mbedtls_sha256_free(&ctx);
-#endif
-                    /* XOR HMAC result into state */
-                    for (int i = 0; i < 32; i++) {
-                        state[i] ^= hmac_out[i];
-                    }
-                }
+            /* Keyed HMAC — the gate output is the proof data */
+            uint8_t hmac_out[32];
+            mining_gate_hmac(device_key, hmac_input, 36, hmac_out);
+
+            /* XOR keyed HMAC into state + record the gate output */
+            for (int i = 0; i < 32; i++) {
+                state[i] ^= hmac_out[i];
             }
-            /* Verification mode (use_efuse=false): skip HMAC.
-             * Verifier trusts attestation signature instead. */
+            if (gate_states_out) {
+                int gi = round / CRYSTALHASH_HMAC_INTERVAL;
+                memcpy(gate_states_out + gi * 32, hmac_out, 32);
+            }
         }
     }
 

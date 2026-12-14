@@ -699,7 +699,8 @@ int quartz_mining_get_work(qz_block_template_t *tmpl) {
     return 0;
 }
 
-int quartz_mining_submit(const char *job_id, uint64_t nonce, const uint8_t header[80]) {
+int quartz_mining_submit(const char *job_id, uint64_t nonce, const uint8_t header[80],
+                         const uint8_t *gate_states) {
     if (!quartz_wifi_is_connected()) return -1;
 
     /* Get wallet address and current hashrate for node tracking */
@@ -707,16 +708,23 @@ int quartz_mining_submit(const char *job_id, uint64_t nonce, const uint8_t heade
     extern uint32_t g_last_hps;  /* from main.c mining loop */
 
     /* Build JSON body */
-    char body[768];
+    char body[1600];
     char header_hex[161];
+    char gates_hex[CRYSTALHASH_GATE_STATES_SIZE * 2 + 1];
+    gates_hex[0] = '\0';
+    if (gate_states) {
+        for (int i = 0; i < CRYSTALHASH_GATE_STATES_SIZE; i++) {
+            snprintf(gates_hex + i * 2, 3, "%02x", gate_states[i]);
+        }
+    }
     for (int i = 0; i < 80; i++) {
         snprintf(header_hex + i * 2, 3, "%02x", header[i]);
     }
     header_hex[160] = '\0';
 
     snprintf(body, sizeof(body),
-        "{\"job_id\":\"%s\",\"nonce\":%llu,\"header\":\"%s\",\"address\":\"%s\",\"hashrate\":%lu}",
-        job_id, (unsigned long long)nonce, header_hex, addr ? addr : "", (unsigned long)g_last_hps);
+        "{\"job_id\":\"%s\",\"nonce\":%llu,\"header\":\"%s\",\"address\":\"%s\",\"hashrate\":%lu,\"gates\":\"%s\"}",
+        job_id, (unsigned long long)nonce, header_hex, addr ? addr : "", (unsigned long)g_last_hps, gates_hex);
 
     char response[512];
     int n = http_request("POST", NODE_PATH_SUBMIT, body, response, sizeof(response));

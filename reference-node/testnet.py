@@ -1539,6 +1539,32 @@ def _load_allowed_miners():
     return addrs
 
 
+# === 2026-12-14 v2: registered mining keys (keyed-gate verification) ===
+# address → mining key (hex). Managed by the hardware track; hot-reloads.
+MINER_KEYS_PATH = '/srv/quartz-node/miner_keys.json'
+_miner_keys_cache = {'mtime': None, 'map': {}}
+
+
+def _load_miner_keys():
+    try:
+        mtime = os.path.getmtime(MINER_KEYS_PATH)
+    except OSError:
+        return {}
+    if _miner_keys_cache['mtime'] == mtime:
+        return _miner_keys_cache['map']
+    try:
+        with open(MINER_KEYS_PATH) as f:
+            data = json.load(f)
+        km = {k: v for k, v in (data if isinstance(data, dict) else {}).items()
+              if isinstance(k, str) and isinstance(v, str) and k and v}
+    except Exception as e:
+        print("⛏ miner-keys load failed (%s) — keeping previous map" % e, flush=True)
+        return _miner_keys_cache['map']
+    _miner_keys_cache['mtime'] = mtime
+    _miner_keys_cache['map'] = km
+    return km
+
+
 class QuartzAPIHandler(BaseHTTPRequestHandler):
     """HTTP API for block explorer and wallets."""
 
@@ -2549,6 +2575,34 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                       % miner_addr[:16], flush=True)
                 self.json_error(403, "Address not registered — contact the hardware track")
                 return
+
+            # 2026-12-14 v2: keyed-gate verification — addresses with a
+            # registered mining key must carry a valid keyed HMAC chain.
+            # A GPU/emulator without the registered key cannot produce one.
+            _mk = _load_miner_keys().get(miner_addr)
+            if _mk:
+                _gates_hex = body.get('gates', '')
+                _passed = False
+                try:
+                    from quartz.crystal_hash import crystal_hash_firmware
+                    _hb = bytes.fromhex(header_hex) if header_hex else b''
+                    if len(_hb) == 80 and _gates_hex:
+                        for _sz in (16384, 32768, 262144):
+                            _gates = []
+                            _vh = crystal_hash_firmware(
+                                _hb, int(nonce), scratchpad_size=_sz,
+                                device_key=bytes.fromhex(_mk),
+                                gate_states_out=_gates)
+                            if ''.join(_gates) == _gates_hex.lower():
+                                _passed = True
+                                break
+                except Exception as _e:
+                    print("⛏ keyed verify error: %s" % _e, flush=True)
+                if not _passed:
+                    print("⛏ SUBMIT REJECTED: keyed gate chain invalid for %s"
+                          % miner_addr[:16], flush=True)
+                    self.json_error(403, "Gate chain verification failed")
+                    return
 
             # Use wallet address as miner identifier (unique per device)
             if miner_addr:
