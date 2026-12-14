@@ -2645,11 +2645,11 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             while _rl and _rl[0] < _now - RATE_WINDOW_S:
                 _rl.pop(0)
             if len(_rl) >= RATE_LIMIT_PER_HOUR:
-                print("⛏ SUBMIT REJECTED: %s rate-limited (%d accepted this hour)"
+                print("⛏ SUBMIT REJECTED: %s rate-limited (%d landed blocks this hour)"
                       % (miner_addr[:16], len(_rl)), flush=True)
-                self.json_error(429, "Rate limit exceeded — too many submissions this hour")
+                self.json_error(429, "Rate limit exceeded — too many accepted blocks this hour")
                 return
-            _rl.append(_now)
+            # (allowance is consumed only when a block LANDS — the append moved to the adoption-success path; incident 2026-12-14)
 
             # Use wallet address as miner identifier (unique per device)
             if miner_addr:
@@ -2950,6 +2950,12 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 if _is_valid is False:
                     self.json_error(400, f'rejected: {_reject_reason}')
                     return
+                if _success:
+                    # Throttle allowance: only LANDED blocks consume it. Counting attempts
+                    # bricked the whole fleet via orphan+retry storms (incident 2026-12-14);
+                    # the spec comment above says "accepted blocks" — this restores it.
+                    _rl_ok = _rate_limits.setdefault(miner_addr, [])
+                    _rl_ok.append(time.time())
                 self.json_response(_success)
                 return
 
