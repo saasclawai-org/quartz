@@ -2669,7 +2669,7 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     'last_submit': time.time(),
                     'first_seen': time.time(),
                 }
-            self.chain.miner_stats[key]['hashrate'] = hashrate or self.chain.miner_stats[key].get('hashrate', 28)
+            self.chain.miner_stats[key]['hashrate'] = min(hashrate or self.chain.miner_stats[key].get('hashrate', 28), 5000)  # clamp: fake self-reports painted the graph gray + poisoned the controller (incident 2026-12-14)
             self.chain.miner_stats[key]['last_submit'] = time.time()
             # blocks_found moved to the ADOPTION success path (2026-12-12):
             # counting submits made the graph's "blocks" label show share

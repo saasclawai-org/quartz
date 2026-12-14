@@ -93,7 +93,7 @@ function draw(info, miners, reg, meshEdges){
   miners.forEach(function(m,i){
     var a = (-90 + i*(360/N)) * Math.PI/180;
     var x = SEED.x + 255*Math.cos(a), y = SEED.y + 255*Math.sin(a);
-    var r = 9 + Math.max(0,(m.hashrate||20)-20)*0.45;
+    var r = Math.min(9 + Math.max(0,(m.hashrate||20)-20)*0.45, 40);  /* cap: a fake self-report painted a 45k-px gray circle over the graph (incident 2026-12-14) */
     var col = m.last_submit_ago_s < 120 ? '#00d4aa' : (m.last_submit_ago_s < 600 ? '#f59e0b' : '#64748b');
     parts.push('<g class="nlg-drift" data-hx="'+x+'" data-hy="'+y+'" data-amp="4">'
       +'<circle cx="0" cy="0" r="'+r+'" fill="'+col+'" opacity="0.9"/>'
