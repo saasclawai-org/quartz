@@ -79,6 +79,14 @@ CREATE TABLE IF NOT EXISTS mempool (
     txid TEXT PRIMARY KEY,
     tx   TEXT NOT NULL                      -- chain.json tx-dict JSON
 );
+CREATE TABLE IF NOT EXISTS miner_registry (
+    mkey          TEXT PRIMARY KEY,         -- address[:6] hex (matches in-memory keying)
+    address       TEXT NOT NULL,
+    hashrate      INTEGER NOT NULL,
+    blocks_found  INTEGER NOT NULL,
+    last_submit   REAL NOT NULL,
+    first_seen    REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT                            -- JSON-encoded unless noted
@@ -311,7 +319,8 @@ class SQLiteChainStore:
 
     def dump_state(self, balances, known_miners, current_difficulty,
                    synthetic_utxos, pending_msgs, mempool, utxo_set=None,
-                   miner_last_mined=None, node_registry=None):
+                   miner_last_mined=None, node_registry=None,
+                   miner_stats=None):
         """One-transaction dump of the small state tables.
 
         balances is written in dict-iteration order (rowid order preserves
@@ -326,7 +335,7 @@ class SQLiteChainStore:
                 self._dump_state_inner(
                     balances, known_miners, current_difficulty,
                     synthetic_utxos, pending_msgs, mempool, utxo_set,
-                    miner_last_mined, node_registry)
+                    miner_last_mined, node_registry, miner_stats)
                 self._conn.execute("COMMIT")
             except Exception:
                 self._conn.execute("ROLLBACK")
@@ -335,7 +344,7 @@ class SQLiteChainStore:
     def _dump_state_inner(self, balances, known_miners, current_difficulty,
                           synthetic_utxos, pending_msgs, mempool,
                           utxo_set=None, miner_last_mined=None,
-                          node_registry=None):
+                          node_registry=None, miner_stats=None):
         """State-table writes without transaction management — caller
         holds self._lock and an open transaction (dump_state wraps it;
         import_snapshot reuses it inside its own bulk transaction)."""
@@ -366,6 +375,18 @@ class SQLiteChainStore:
         self._conn.executemany(
             "INSERT OR REPLACE INTO mempool (txid, tx) VALUES (?,?)",
             mem_rows)
+        # 2026-12-13: the miner registry — transport-derived poller stats
+        # persisted across restarts (the graph's gray/stale state for
+        # boards that go quiet). Keyed address[:6]-hex like the memory dict.
+        reg_rows = []
+        for _mk, _mv in (miner_stats or {}).items():
+            reg_rows.append((_mk, _mv.get('address', ''),
+                             _mv.get('hashrate', 0), _mv.get('blocks_found', 0),
+                             _mv.get('last_submit', 0), _mv.get('first_seen', 0)))
+        self._conn.execute("DELETE FROM miner_registry")
+        self._conn.executemany(
+            "INSERT INTO miner_registry (mkey, address, hashrate, blocks_found,"
+            " last_submit, first_seen) VALUES (?,?,?,?,?,?)", reg_rows)
         meta = {
             "schema_version": json.dumps(SCHEMA_VERSION),
             "current_difficulty": json.dumps(int(current_difficulty)),
@@ -405,6 +426,12 @@ class SQLiteChainStore:
             "synthetic_utxos": json.loads(meta.get('synthetic_utxos', '[]')),
             "pending_msgs": json.loads(meta.get('pending_msgs', '[]')),
             "miner_last_mined": json.loads(meta.get('miner_last_mined', '{}')),
+            "miner_stats": {row[0]: {"address": row[1], "hashrate": row[2],
+                                     "blocks_found": row[3], "last_submit": row[4],
+                                     "first_seen": row[5]}
+                            for row in self._conn.execute(
+                                "SELECT mkey, address, hashrate, blocks_found,"
+                                " last_submit, first_seen FROM miner_registry")},
             "node_registry": (json.loads(meta['node_registry'])
                               if 'node_registry' in meta else None),
             "mempool_txs": mempool_txs,
