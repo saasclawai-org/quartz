@@ -125,6 +125,11 @@ static bool btn_is_pressed_digital(int pin) {
 }
 
 static bool btn_a_is_pressed(void) {
+#ifdef QUARTZ_QEMU_BENCH
+    /* QEMU bench: ADC1 not emulated — adc1_get_raw trips "cache disabled but
+     * cached memory region accessed" (calibration path). Button A reads unpressed. */
+    return false;
+#endif
     /* GPIO39 is ADC1_CHANNEL_3. Read ADC: 0 = pressed (GND), >200 = not pressed */
     int val = adc1_get_raw(ADC1_CHANNEL_3);
     return (val >= 0 && val < 100);  /* threshold: pressed = near 0V */
@@ -709,9 +714,13 @@ static void mining_task(void *pvParameters) {
      * BLE advertising, the 10s banner, serial/BOOT confirm) silently
      * self-deleted: the board looked booted but nothing ever advertised. */
     if (!quartz_wallet_is_backup_confirmed() && !quartz_ble_is_active()) {
+ #ifdef QUARTZ_QEMU_BENCH
+        ESP_LOGW(TAG, "QEMU bench — early BLE skipped (QEMU has no BT clock emulation)");
+ #else
         quartz_wifi_set_coex_power();   /* v089.5: same coex sequence as the proven 'ble on' path */
         quartz_ble_init();
         ESP_LOGI(TAG, "BLE up early (provisioning) — radio active for RNG + pairing");
+ #endif
     }
 
     /* Initialize entropy subsystem */
@@ -729,10 +738,15 @@ static void mining_task(void *pvParameters) {
     qz_birth_certificate_t cert;
     err = quartz_supply_chain_init(&cert);
     if (err != QZ_OK) {
+ #ifdef QUARTZ_QEMU_BENCH
+        ESP_LOGW(TAG, "QEMU bench — supply chain init failed (%d), continuing (hashrate measurement)", err);
+        memset(&cert, 0, sizeof(cert));
+ #else
         ESP_LOGE(TAG, "Supply chain init failed (code %d)", err);
         ESP_LOGE(TAG, "Device may be tampered — refusing to mine");
         vTaskDelete(NULL);
         return;
+ #endif
     }
 
     /* v089.21: load the device mining key for the keyed CrystalHash gates.
@@ -784,6 +798,10 @@ static void mining_task(void *pvParameters) {
     }
 
     if (seed_needs_display) {
+ #ifdef QUARTZ_QEMU_BENCH
+        ESP_LOGW(TAG, "QEMU bench — seed backup auto-confirmed (headless bench)");
+        quartz_wallet_confirm_backup();
+ #else
         /* Gate seed display behind PIN if set */
         if (quartz_wallet_has_pin() && !quartz_ble_is_unlocked()) {
             ESP_LOGI(TAG, "PIN set — seed locked. Enter via serial 'pin <digits>' or BLE app");
@@ -1016,12 +1034,15 @@ static void mining_task(void *pvParameters) {
             quartz_display_clear(QZ_COLOR_BLACK);
 #endif
         }
+ #endif /* QUARTZ_QEMU_BENCH */
     }
 
     /* v085: seed confirmed — bring up the deferred ESP-NOW mesh */
+ #ifndef QUARTZ_QEMU_BENCH
     quartz_mesh_init();
     quartz_mesh_update_caps(QZ_CAP_IS_MINING |
                             (quartz_wifi_is_connected() ? QZ_CAP_HAS_WIFI : 0));
+ #endif
 
     /* v089.20: PUF identity was bound in app_main (early SRAM capture).
      * Hard init failures halt here (display is ready by now). Drift holds
@@ -1057,7 +1078,9 @@ static void mining_task(void *pvParameters) {
     ESP_LOGI(TAG, "Mining mode: SOLO");
 
     /* Initialize autonomous agent */
+ #ifndef QUARTZ_QEMU_BENCH
     quartz_agent_init(quartz_wallet_get_address());
+ #endif
     ESP_LOGI(TAG, "Device agent ready — autonomous rules active");
 
     /* Allocate scratchpad — try PSRAM first, fall back to internal RAM */
@@ -1086,6 +1109,9 @@ static void mining_task(void *pvParameters) {
         /* v084: BLE already running from the provisioning wait — keep it up */
         ESP_LOGI(TAG, "BLE ready (from provisioning wait) — pair as \"Quartz-Miner\"");
     } else if (ble_on) {
+ #ifdef QUARTZ_QEMU_BENCH
+        ESP_LOGW(TAG, "QEMU bench — BLE skipped (offline mining, no provisioning)");
+ #else
         quartz_ble_set_address(quartz_wallet_get_address());
         quartz_ble_init();
         if (quartz_wifi_has_creds()) {
@@ -1097,6 +1123,7 @@ static void mining_task(void *pvParameters) {
             quartz_ble_pair_window_start(PROVISION_BLE_WINDOW_S);
             ESP_LOGI(TAG, "BLE ready (no WiFi creds) — %d s rolling pair window; finish WiFi setup from the app any time", PROVISION_BLE_WINDOW_S);
         }
+ #endif
     } else {
         /* Confirmed: give the radio back to WiFi full-power mining — but
          * v089.7: if the phone is still connected (just confirmed in-app),
@@ -1317,6 +1344,7 @@ static void mining_task(void *pvParameters) {
             g_last_hps = hps;
             /* Serial log once a minute — display keeps refreshing every pass,
              * but the console no longer drowns out typed commands */
+ #ifndef QUARTZ_QEMU_BENCH
             {   /* v079/v080: pay-to-trigger watch — v080 fix: hoisted out of
                  * the once-a-minute log gate so the 5 s poll cadence is real */
                 static bool s_pay_inited = false;
@@ -1328,6 +1356,7 @@ static void mining_task(void *pvParameters) {
                     quartz_pay_poll();
                 }
             }
+ #endif
             static uint32_t s_last_log_uptime = 0;
             if (uptime - s_last_log_uptime >= 60) {
                 s_last_log_uptime = uptime;
@@ -1461,7 +1490,9 @@ void app_main(void) {
      * Ed25519 signature + sha256 + NVS version floor, writes the
      * inactive slot, reboots. Self-confirms after 5 healthy work polls
      * (else bootloader rollback). */
+ #ifndef QUARTZ_QEMU_BENCH
     quartz_ota_start();
+ #endif
 
     /* Serial console: non-blocking so both the seed-confirmation loop
      * AND the mining loop can poll for commands without blocking */
@@ -1486,7 +1517,11 @@ void app_main(void) {
     bool wifi_deferred = !(quartz_wallet_is_backup_confirmed() && quartz_wifi_has_creds());  /* v089.10 */
     if (wifi_deferred) {
         ESP_LOGI(TAG, "Setup incomplete (seed or WiFi) — WiFi deferred, radio dedicated to BLE");
+ #ifndef QUARTZ_QEMU_BENCH
         xTaskCreate(deferred_wifi_task, "qz_wifi_defer", 3072, NULL, 3, NULL);
+ #else
+        ESP_LOGW(TAG, "QEMU bench — deferred WiFi/BLE task skipped (headless mining)");
+ #endif
     } else {
         quartz_wifi_init();
     }
@@ -1535,6 +1570,17 @@ void app_main(void) {
     }
 
     /* Start mining task on Core 1 (Core 0 handles WiFi/BLE/display) */
+#ifdef QUARTZ_QEMU_BENCH
+    /* QEMU bench: unicore build — plain create (no Core-1 pin) */
+    xTaskCreate(
+        mining_task,
+        "quartz_miner",
+        32768,       /* 32KB stack */
+        NULL,
+        5,           /* Priority */
+        NULL
+    );
+#else
     xTaskCreatePinnedToCore(
         mining_task,
         "quartz_miner",
@@ -1544,6 +1590,7 @@ void app_main(void) {
         NULL,
         1            /* Core 1 */
     );
+#endif
 }
 #else
 int main(void) {

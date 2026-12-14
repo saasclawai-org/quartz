@@ -51,6 +51,11 @@ bool quartz_entropy_is_ready(void) {
 }
 
 qz_err_t quartz_entropy_wait_for_ready(void) {
+ #ifdef QUARTZ_QEMU_BENCH
+    s_entropy.radio_ready = true;
+    s_entropy.radio_ready_time = esp_timer_get_time();
+    return QZ_OK;
+ #endif
 #ifdef ESP_PLATFORM
     /* v089.18: WAIT for a radio instead of failing instantly. The
      * provisioning design defers radios: BLE comes up early on C3/S3, but

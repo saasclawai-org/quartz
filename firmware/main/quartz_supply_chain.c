@@ -535,6 +535,10 @@ void quartz_cert_short_hash(const qz_birth_certificate_t *cert, char out[9]) {
 }
 
 bool quartz_verify_firmware_integrity(const qz_birth_certificate_t *cert) {
+ #ifdef QUARTZ_QEMU_BENCH
+    ESP_LOGW("qz-sc", "QEMU bench - firmware integrity check skipped (bulk esp_partition_read panics under QEMU cache emulation)");
+    return true;
+ #endif
     if (!cert) return false;
 
     uint8_t current_hash[32];
