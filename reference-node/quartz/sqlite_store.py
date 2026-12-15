@@ -34,6 +34,7 @@ Python 3 stdlib only (sqlite3 is stdlib).
 """
 
 import collections
+import hashlib
 import json
 import os
 import sqlite3
@@ -285,6 +286,38 @@ class SQLiteChainStore:
                 (start, stop)).fetchall()
         return [block_from_row(r) for r in rows]
 
+    def verify_chain_integrity(self) -> list:
+        """Verify hash-linked contiguity of the stored block rows
+        (Review 03 §04 P0-2, 2026-12-15: on restart, verify contiguous
+        parent links before serving work).
+
+        Recomputes SHA-256 over each stored 80-byte header blob — the
+        hash column is informational, this recomputation is
+        authoritative — and checks every block's prev_block_hash against
+        the previous row's recomputed hash, plus row-height contiguity
+        (no gaps). Returns a list of breach dicts; empty means clean.
+        """
+        breaches = []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT height, header FROM blocks ORDER BY height"
+            ).fetchall()
+        prev_hash = None
+        prev_height = None
+        for h, header_blob in rows:
+            hdr_hash = hashlib.sha256(bytes(header_blob)).digest()
+            if prev_height is not None and h != prev_height + 1:
+                breaches.append(dict(height=h, kind='row-gap',
+                                     expected=prev_height + 1, found=h))
+            header = BlockHeader.deserialize(bytes(header_blob))
+            if prev_hash is not None and header.prev_block_hash != prev_hash:
+                breaches.append(dict(height=h, kind='parent-link',
+                                     expected=prev_hash.hex(),
+                                     found=header.prev_block_hash.hex()))
+            prev_hash = hdr_hash
+            prev_height = h
+        return breaches
+
     def iter_blocks(self, chunk: int = DEFAULT_ITER_CHUNK):
         """Stream every block by height-chunked range queries (no
         unbounded materialization — full-chain scans stay RSS-flat)."""
@@ -320,7 +353,7 @@ class SQLiteChainStore:
     def dump_state(self, balances, known_miners, current_difficulty,
                    synthetic_utxos, pending_msgs, mempool, utxo_set=None,
                    miner_last_mined=None, node_registry=None,
-                   miner_stats=None):
+                   miner_stats=None, chain_height=None):
         """One-transaction dump of the small state tables.
 
         balances is written in dict-iteration order (rowid order preserves
@@ -328,6 +361,10 @@ class SQLiteChainStore:
         synthetic_utxos / pending_msgs / miner_last_mined /
         node_registry ride the meta table. mempool rows carry the same
         tx-dict JSON as chain.json's "mempool" array.
+
+        chain_height (2026-12-15, Review 03 §04 P0-2): the tip height the
+        balances snapshot corresponds to — the balances_height anchor the
+        next boot's reconcile replays from.
         """
         with self._lock:
             self._conn.execute("BEGIN")
@@ -335,7 +372,8 @@ class SQLiteChainStore:
                 self._dump_state_inner(
                     balances, known_miners, current_difficulty,
                     synthetic_utxos, pending_msgs, mempool, utxo_set,
-                    miner_last_mined, node_registry, miner_stats)
+                    miner_last_mined, node_registry, miner_stats,
+                    chain_height)
                 self._conn.execute("COMMIT")
             except Exception:
                 self._conn.execute("ROLLBACK")
@@ -344,7 +382,8 @@ class SQLiteChainStore:
     def _dump_state_inner(self, balances, known_miners, current_difficulty,
                           synthetic_utxos, pending_msgs, mempool,
                           utxo_set=None, miner_last_mined=None,
-                          node_registry=None, miner_stats=None):
+                          node_registry=None, miner_stats=None,
+                          chain_height=None):
         """State-table writes without transaction management — caller
         holds self._lock and an open transaction (dump_state wraps it;
         import_snapshot reuses it inside its own bulk transaction)."""
@@ -395,6 +434,8 @@ class SQLiteChainStore:
             "pending_msgs": json.dumps(list(pending_msgs or [])),
             "miner_last_mined": json.dumps(miner_last_mined or {}),
         }
+        if chain_height is not None:
+            meta["balances_height"] = json.dumps(int(chain_height))
         if node_registry is not None:
             meta["node_registry"] = json.dumps(node_registry)
         for k, v in meta.items():
@@ -426,6 +467,7 @@ class SQLiteChainStore:
             "synthetic_utxos": json.loads(meta.get('synthetic_utxos', '[]')),
             "pending_msgs": json.loads(meta.get('pending_msgs', '[]')),
             "miner_last_mined": json.loads(meta.get('miner_last_mined', '{}')),
+            "balances_height": json.loads(meta.get('balances_height', 'null')),
             "miner_stats": {row[0]: {"address": row[1], "hashrate": row[2],
                                      "blocks_found": row[3], "last_submit": row[4],
                                      "first_seen": row[5]}

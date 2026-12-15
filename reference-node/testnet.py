@@ -117,6 +117,7 @@ from quartz.blockchain import (
     get_block_reward, get_miner_reward, get_dev_fund_reward,
     HEADER_SIZE, BLOCK_TIME, RETARGET_PERIOD,
     retarget_difficulty_bits as _retarget_bits,
+    derive_chain_difficulty,
 )
 from quartz.crystal_hash import crystal_hash_verify, check_difficulty, bits_to_target
 from quartz.crypto import (create_new_wallet, public_key_to_address,
@@ -140,6 +141,34 @@ import quartz.blockchain as _bc
 _bc.DIFFICULTY_BITS = 12
 TESTNET_DIFFICULTY = 16
 TESTNET_BLOCK_TIME = 30  # 30 second blocks for fast testing
+
+
+def freeze_guard_next_bits(current_bits: int, tip_timestamp: int, now: float,
+                           target_block_time: int, last_descend: float,
+                           min_interval_s: float = 60.0,
+                           stall_multiple: int = 10) -> int:
+    """Emergency stall backstop — RESPECIFIED 2026-12-15 (Review 03 §05).
+
+    The TRIGGER is necessarily wall-clock: a stall is the real-time
+    ABSENCE of blocks, which no chain datum can express. The RESPONSE is
+    now fixed-step and chain-visible: −1 bit per min_interval_s while the
+    tip stays older than stall_multiple × target block time, clamp [1,32]
+    — no shape-dependent floor (the old −2-with-floor-13 mutation was
+    untestable and unreproducible by an independent replayer). The next
+    block mined under the descended bits carries them in its header, so
+    the descent becomes chain data and the work-rate controller re-steers
+    once blocks resume.
+
+    Returns the descended bits value, or None when no descent is due.
+    """
+    tip_age = now - tip_timestamp
+    if tip_age <= stall_multiple * target_block_time:
+        return None
+    if current_bits <= 1:
+        return None
+    if now - last_descend < min_interval_s:
+        return None
+    return max(1, min(32, int(current_bits)) - 1)
 
 # ESP-NOW mesh relay edges (2026-12-13): observed (finder, relayer) pairs
 # for the network graph — "who moved whose work recently". Recorded when a
@@ -513,6 +542,18 @@ class QuartzChain:
         # Sync legacy mempool to consensus mempool
         for tx in self.mempool:
             self.consensus.mempool.add(tx, self.consensus.utxo_set)
+
+        # 2026-12-15 (Review 03 §04 P0-2): reconcile derived balances
+        # against the canonical block list — replay any span the last
+        # state dump missed (crash between block append and dump).
+        # Additive: only consensus-derivable credits/transfers are
+        # replayed; v1/synthetic overlays in the dump are preserved.
+        _brf = getattr(self, '_balances_replay_from', None)
+        if _brf is not None:
+            _replay_to = len(self.blocks) - 1
+            self.consensus.reconcile_state_from_chain(from_height=int(_brf))
+            print(f"⚖️ balances reconciled from chain "
+                  f"(replayed blocks {int(_brf) + 1}..{_replay_to})", flush=True)
 
     def _init_sqlite_store(self):
         """Open chain.db; auto-migrate chain.json when present (fresh flip
@@ -1099,6 +1140,10 @@ class QuartzChain:
                 miner_last_mined=_mlm,
                 node_registry=getattr(self, 'node_registry', None),
                 miner_stats=getattr(self, 'miner_stats', {}),
+                # 2026-12-15 (Review 03 §04 P0-2): balances-dump anchor —
+                # lets the next boot replay exactly the span this dump
+                # misses (crash between a block append and this dump).
+                chain_height=len(self.blocks) - 1,
             )
 
     def save_pending_msgs(self):
@@ -1225,6 +1270,17 @@ class QuartzChain:
         for bd in data['blocks']:
             self.blocks.append(_block_from_disk_dict(bd))
 
+        # 2026-12-15 (Review 03 §04 P0-2): verify contiguous parent links
+        # before serving work — refuse to start on a broken chain.
+        _broken = [i for i in range(1, len(self.blocks))
+                   if self.blocks[i].header.prev_block_hash
+                   != self.blocks[i - 1].header.hash]
+        if _broken:
+            raise SystemExit(
+                f"chain.json parent-link verification FAILED at "
+                f"{len(_broken)} position(s) (first: {_broken[:5]}) — "
+                f"refusing to serve work")
+
         self.balances = data.get('balances', {})
         self.known_miners = set(bytes.fromhex(m) for m in data.get('known_miners', []))
         # Rebuild lifetime win counts from the chain — see
@@ -1246,15 +1302,23 @@ class QuartzChain:
         # block whenever the live estimator legitimately sat below the floor
         # (the 12-drift window). A genuinely stale file still degrades to
         # the snapshot resync; the retarget manages the restored value.
+        # 2026-12-15 (Review 03 §05): boot difficulty is CHAIN-DERIVED —
+        # recomputed from block headers alone (the value the runtime would
+        # hold after accepting the tip). Replaces the boot-clamp force-13 /
+        # QUARTZ_PEERS boot-restore local-state policies, which an
+        # independent replayer could not reproduce. The freeze guard
+        # remains the stall backstop.
         _stored_diff = data.get('current_difficulty')
-        if os.environ.get('QUARTZ_PEERS'):
-            self.current_difficulty = int(_stored_diff or 13)
-            _log_adj({'source': 'boot-restore', 'height': len(self.blocks) - 1,
-                      'stored_bits': _stored_diff, 'bits': self.current_difficulty})
+        if len(self.blocks) > 0:
+            self.current_difficulty = derive_chain_difficulty(
+                self.blocks, RETARGET_PERIOD, TESTNET_BLOCK_TIME,
+                default_bits=TESTNET_DIFFICULTY)
+            _log_adj({'source': 'boot-chain-derived',
+                      'height': len(self.blocks) - 1,
+                      'stored_bits': _stored_diff,
+                      'bits': self.current_difficulty})
         else:
-            self.current_difficulty = 13
-            _log_adj({'source': 'boot-clamp', 'height': len(self.blocks) - 1,
-                      'stored_bits': _stored_diff, 'bits': self.current_difficulty})
+            self.current_difficulty = TESTNET_DIFFICULTY
         self.synthetic_utxos = data.get('synthetic_utxos', [])
         # Restore pending (unconfirmed) messages — incl. name registry entries.
         # pending_msgs.json is authoritative (written on every message POST);
@@ -1304,26 +1368,42 @@ class QuartzChain:
         authoritative for messages, the boot-clamp/boot-restore difficulty
         policy is identical.
         """
+        # 2026-12-15 (Review 03 §04 P0-2): verify contiguous parent links
+        # before serving work — refuse to start on a broken chain.
+        _breaches = self._store.verify_chain_integrity()
+        if _breaches:
+            for _b in _breaches[:10]:
+                print(f"🚨 CHAIN INTEGRITY BREACH: {_b}", flush=True)
+            raise SystemExit(
+                f"chain.db parent-link verification FAILED "
+                f"({len(_breaches)} breach(es)) — refusing to serve work")
+
         st = self._store.load_state()
 
         self.balances = st['balances']
+        # 2026-12-15 (Review 03 §04 P0-2): balances-dump anchor — the tip
+        # height this state dump corresponds to; the post-init reconcile
+        # replays exactly the span the dump missed (crash window).
+        self._balances_replay_from = st.get('balances_height')
         self.known_miners = set(bytes.fromhex(m) for m in st['known_miners'])
         try:
             self._rebuild_coinbase_wins()
         except Exception as _e:
             print(f"⚠️ coinbase_wins rebuild skipped: {_e}")
-        # Same difficulty policy as the json lane (freeze-guard history:
-        # stored value restored under QUARTZ_PEERS, fleet-reachable clamp
-        # otherwise).
+        # Same difficulty policy as the json lane — 2026-12-15 (Review 03
+        # §05): CHAIN-DERIVED, replacing the boot-clamp force-13 /
+        # QUARTZ_PEERS boot-restore local-state policies.
         _stored_diff = st.get('current_difficulty')
-        if os.environ.get('QUARTZ_PEERS'):
-            self.current_difficulty = int(_stored_diff or 13)
-            _log_adj({'source': 'boot-restore', 'height': len(self.blocks) - 1,
-                      'stored_bits': _stored_diff, 'bits': self.current_difficulty})
+        if len(self.blocks) > 0:
+            self.current_difficulty = derive_chain_difficulty(
+                self.blocks, RETARGET_PERIOD, TESTNET_BLOCK_TIME,
+                default_bits=TESTNET_DIFFICULTY)
+            _log_adj({'source': 'boot-chain-derived',
+                      'height': len(self.blocks) - 1,
+                      'stored_bits': _stored_diff,
+                      'bits': self.current_difficulty})
         else:
-            self.current_difficulty = 13
-            _log_adj({'source': 'boot-clamp', 'height': len(self.blocks) - 1,
-                      'stored_bits': _stored_diff, 'bits': self.current_difficulty})
+            self.current_difficulty = TESTNET_DIFFICULTY
         self.synthetic_utxos = st.get('synthetic_utxos', [])
         # pending_msgs.json is authoritative (written on every message POST);
         # the DB's meta copy is the fallback (chain.json's role in the json lane).
@@ -1900,16 +1980,10 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     and os.environ.get('QUARTZ_LOCAL_MINE') != '1'
                     and self._do_forward('GET')):
                 return
-            # Freeze guard (2026-12-10): the per-block retarget can climb past
-            # the fleet's reach — observed: the clamp-14 recovery climbed
-            # 14->20 in ~10 fast blocks (the 60-block mean-gap window was
-            # still full of stale clamp-era data), then the fleet found no
-            # block for 47+ min. With no blocks the retarget can never
-            # descend on its own. Boards poll this endpoint every ~1-2s, so
-            # this is the one place that runs during a stall: if the tip is
-            # older than 10x the target block time, descend 2 bits (floor
-            # 14) in BOTH the consensus engine and the chain mirror so served
-            # jobs match expected difficulty.
+            # Freeze guard (2026-12-10, RESPECIFIED 2026-12-15 per Review
+            # 03 §05): emergency stall backstop — see freeze_guard_next_bits.
+            # Fixed −1 bit per 60 s while the tip is older than 10× target,
+            # clamp [1,32]; replaces the old −2/floor-13 mutation.
             try:
                 _gl = getattr(self.chain, '_guard_lock', None)
                 if _gl is None:
@@ -1917,22 +1991,25 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     _gl = _th.Lock()
                     self.chain._guard_lock = _gl
                 with _gl:
-                    _tip_age = time.time() - self.chain.blocks[-1].header.timestamp
-                    _last_d = getattr(self.chain, '_last_guard_descend', 0)
-                    if (_tip_age > 10 * TESTNET_BLOCK_TIME
-                            and self.chain.current_difficulty > 13
-                            and time.time() - _last_d > 60):
+                    _now = time.time()
+                    _new_bits = freeze_guard_next_bits(
+                        self.chain.current_difficulty,
+                        self.chain.blocks[-1].header.timestamp,
+                        _now,
+                        TESTNET_BLOCK_TIME,
+                        getattr(self.chain, '_last_guard_descend', 0))
+                    if _new_bits is not None:
                         _old = self.chain.current_difficulty
-                        _new = max(13, _old - 2)
-                        self.chain.consensus.current_difficulty = _new
-                        self.chain.current_difficulty = _new
-                        self.chain._last_guard_descend = time.time()
+                        self.chain.consensus.current_difficulty = _new_bits
+                        self.chain.current_difficulty = _new_bits
+                        self.chain._last_guard_descend = _now
+                        _tip_age = _now - self.chain.blocks[-1].header.timestamp
                         _log_adj({'source': 'freeze-guard',
                                   'height': len(self.chain.blocks) - 1,
-                                  'old_bits': _old, 'new_bits': _new,
+                                  'old_bits': _old, 'new_bits': _new_bits,
                                   'tip_age_s': int(_tip_age)})
                         print(f"🧊 freeze guard: tip {_tip_age:.0f}s old at "
-                              f"difficulty {_old} — descended to {_new}")
+                              f"difficulty {_old} — descended to {_new_bits}")
             except Exception:
                 pass
             # Return block template for ESP32 miners

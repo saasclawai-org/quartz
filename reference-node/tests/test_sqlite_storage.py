@@ -15,6 +15,7 @@ Covers the QUARTZ_STORAGE=sqlite lane:
 import json
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -297,9 +298,15 @@ POW_BITS = 8  # cheap CrystalHash target for tests (~0.7s per proof)
 def _make_pow_block(height, prev_hash, bits=POW_BITS):
     """Build a block whose CrystalHash proof lives in an as-mined raw
     buffer with the nonce FIELD at zero (classic-board form: the nonce is
-    appended after the 80 bytes, never embedded)."""
+    appended after the 80 bytes, never embedded).
+
+    2026-12-15: timestamp is now-based — the chain-relative timestamp
+    bound (Review 03 §05) rejects headers that lag their parent by more
+    than TIMESTAMP_SKEW_S, and the fixed 2023 epoch used to trip it. The
+    stash round-trip (this test's subject) is timestamp-agnostic."""
     hdr = BlockHeader(version=1, prev_block_hash=prev_hash,
-                      timestamp=1700000100 + height, difficulty_target=bits,
+                      timestamp=int(time.time()) + height,
+                      difficulty_target=bits,
                       miner_id=b'\x51\x71\x38\x32\x4D\x76')
     blk = Block(header=hdr, transactions=[Transaction.coinbase(
         b'\x51\x71\x38\x32\x4D\x76', 42 * 10**8, height,

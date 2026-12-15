@@ -11,6 +11,7 @@ Spec: CONSENSUS.md
 import hashlib
 import logging
 import struct
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
@@ -20,7 +21,7 @@ from .blockchain import (
     get_block_reward, get_miner_reward,
     HEADER_SIZE, BLOCK_TIME, RETARGET_PERIOD, DIFFICULTY_BITS,
     INITIAL_REWARD, HALVING_INTERVAL, MAX_DIFFICULTY_CHANGE,
-    retarget_difficulty_bits, verify_checkpoint,
+    retarget_difficulty_bits, derive_chain_difficulty, verify_checkpoint,
     split_block_reward,
 )
 from .crystal_hash import (crystal_hash_verify, crystal_hash_firmware,
@@ -54,6 +55,9 @@ MIN_RELAY_FEE = 1                 # sat/byte
 TX_DATA_LIMIT = 256               # bytes
 MAX_REORG_DEPTH = 2016            # one retarget period
 ORPHAN_MAX_DEPTH = 72             # blocks
+# 2026-12-15 (Review 03 §05): max seconds a header may lag its PARENT.
+# Modest board clock skew still lands; decades-old claims do not.
+TIMESTAMP_SKEW_S = 120
 MEMPOOL_EXPIRY_HOURS = 72
 MEMPOOL_MAX_TX_SIZE = 4096        # 4 KB
 FOUNDER_TIMELOCK_BLOCKS = 2_102_400  # founder covenant: 2 years at 30 s blocks
@@ -730,13 +734,21 @@ def validate_block(block: Block, height: int, prev_block: Optional[Block],
                 f"difficulty mismatch: {block.header.difficulty_target} != {expected_difficulty}",
                 0)
 
-    # 5. Timestamp sanity (±2 hours of current time)
+    # 5. Timestamp sanity (2026-12-15, Review 03 §05: chain-relative bounds)
+    #    - never more than 2 h ahead of wall clock (unchanged), and
+    #    - no more than TIMESTAMP_SKEW_S behind the PARENT — the old rule
+    #      allowed ANY past timestamp, so arbitrarily old headers could
+    #      distort the work-rate controller's timestamp span. Modest board
+    #      clock skew still lands. prev_block=None (fork pre-validation)
+    #      skips the lower bound; the reorg apply path re-validates with
+    #      the real parent.
     now = int(time.time())
-    if abs(block.header.timestamp - now) > 2 * 3600:
-        # Allow older blocks during sync (timestamp might be from hours ago)
-        if block.header.timestamp > now + 2 * 3600:
-            return (False, "timestamp too far in future", 0)
-        # Past timestamps OK during IBD
+    if block.header.timestamp > now + 2 * 3600:
+        return (False, "timestamp too far in future", 0)
+    if (prev_block is not None
+            and block.header.timestamp
+            < prev_block.header.timestamp - TIMESTAMP_SKEW_S):
+        return (False, "timestamp too far behind parent", 0)
 
     # 6. Merkle root
     tx_hashes = [tx.txid for tx in block.transactions]
@@ -929,11 +941,13 @@ class ConsensusEngine:
         self.current_difficulty = current_difficulty
         self.block_time = block_time
         self.retarget_period = retarget_period
-        # Retarget warm-up (2026-12-09): after a restart the 60-block gap
-        # window may hold stale/storm gaps that don't reflect the current
-        # fleet — retargeting on them can overshoot difficulty into another
-        # stall. Hold the loaded difficulty until the window refreshes.
-        self._retarget_warmup = 60
+        # 2026-12-15 (Review 03 §05): the post-load warm-up hold is RETIRED
+        # — the work-rate controller reads pure chain headers, so a restart
+        # sees the same window it saw before; the warm-up was a wall-clock-
+        # era band-aid and a local-state dependence (an independent replayer
+        # could not reproduce it). Difficulty is now chain-derived at boot,
+        # after accepts and after reorgs (derive_chain_difficulty).
+        self._initial_difficulty = current_difficulty
         self.balances = balances  # legacy balance dict (for compatibility)
         self.storage = storage  # optional persistence (OTS slot tracking)
 
@@ -958,6 +972,18 @@ class ConsensusEngine:
         self._main_height: Dict[bytes, int] = {}
         self._children: Dict[bytes, List[bytes]] = {}
         self._undo_log: Dict[bytes, List[UTXO]] = {}
+
+        # 2026-12-15 P0 (Jaroslav Review 03 §03/§04): one re-entrant engine
+        # state lock. Every state transition (accept_block in all paths,
+        # reorgs, mempool mutation) serializes under it. The whole
+        # validate → apply → append span is atomic per call: a concurrent
+        # caller re-reads the committed tip and is rejected as a fork
+        # instead of appending a sibling. RLock because accept_block →
+        # _handle_fork/_reorg → _process_orphans → accept_block re-enters.
+        # Lock ordering with the HTTP layer (testnet.py):
+        #   _tpl_build_lock → _state_lock → _save_lock (never reversed).
+        # The engine never acquires HTTP-layer locks, so nesting is safe.
+        self._state_lock = threading.RLock()
 
         # Build UTXO set from existing blocks (if they have txs)
         self._rebuild_utxo_set()
@@ -1058,7 +1084,23 @@ class ConsensusEngine:
 
     def accept_block(self, block: Block) -> Tuple[bool, str]:
         """
-        Validate and accept a new block.
+        Validate and accept a new block — SERIALIZED (2026-12-15 P0).
+
+        The engine-level _state_lock makes the entire validate → apply →
+        append span atomic per call across ALL callers (HTTP submits, the
+        seed's own miner, peer sync). This is the consensus-level fix for
+        the sibling race Jaroslav reproduced in Review 03: two workers
+        could both validate against the same parent before either
+        appended, producing a broken chain (25 historical orphans,
+        1,050 QZ ledger drift). The HTTP-layer _tpl_build_lock (2026-12-13)
+        only covered one route; the internal miner and sync paths called
+        straight into the engine.
+
+        Expensive PoW prechecks currently run inside the lock — at testnet
+        scale validation cost is negligible next to the race it closes.
+        If that ever matters, a precheck may move outside ONLY if parent,
+        expected difficulty and UTXO-dependent rules are rechecked against
+        current state inside the lock (Review 03 §04 P0-1).
 
         Path A — block extends the current tip: validate + apply + append.
         Path B — block extends a known non-tip block (fork): index it and
@@ -1068,6 +1110,12 @@ class ConsensusEngine:
 
         Returns (success, reason).
         """
+        with self._state_lock:
+            return self._accept_block_impl(block)
+
+    def _accept_block_impl(self, block: Block) -> Tuple[bool, str]:
+        """accept_block body — caller MUST hold self._state_lock (RLock
+        makes the re-entrant paths safe)."""
         # Structural validation (PoW, size, merkle, difficulty sanity)
         # Parent-specific checks (linkage, difficulty) happen per-path below.
         prev_hash = block.header.prev_block_hash
@@ -1090,19 +1138,19 @@ class ConsensusEngine:
             # Update balances (legacy compatibility)
             self._update_balances(block, height, spent_utxos=spent_log)
 
-            # Update difficulty (held during post-load warm-up — the gap
-            # window needs time to refresh with real fleet gaps)
-            if height > 0 and height % self.retarget_period == 0:
-                if self._retarget_warmup > 0:
-                    self._retarget_warmup -= 1
-                else:
-                    self.current_difficulty = retarget_difficulty_bits(
-                        self.current_difficulty, self.blocks, self.block_time
-                    )
-
             # Add to chain + index (height-keyed main-chain entry)
             self.blocks.append(block)
             self._index_main_chain(block, height)
+
+            # Difficulty: chain-derived (2026-12-15, Review 03 §05) — one
+            # shared function over pure chain data replaces the inline
+            # pre-append retarget and the warm-up hold. At a retarget
+            # boundary this equals the old call exactly (base = the accepted
+            # block's enforced-claimed target, window = the parent-ending
+            # chain); between boundaries it carries over.
+            self.current_difficulty = derive_chain_difficulty(
+                self.blocks, self.retarget_period, self.block_time,
+                default_bits=self._initial_difficulty)
 
             # Process orphans that might connect now
             self._process_orphans()
@@ -1312,8 +1360,29 @@ class ConsensusEngine:
             self._pin_fork_block(b)
             spent = self._undo_log.pop(b.header.hash, [])
             undone_txs.extend(undo_block(b, self.utxo_set, spent))
-            # Legacy balances: reverse transfer effects only (coinbase is
-            # credited by the miner layer, which handles its own split)
+            # Legacy balances: reverse transfer effects. v2+ coinbases are
+            # credited from block data by _update_balances (address-script
+            # outputs) — their credits MUST be reversed here too, or a
+            # reorg keeps the abandoned chain's coinbase credits forever
+            # while the new branch credits fresh ones (Review 03 §04
+            # P0-3, 2026-12-15: "the rollback loop reverses transfer
+            # effects but skips coinbase balance reversal"). Pure-v1
+            # coinbases (sha256 scripts) are credited only by the miner
+            # layer — nothing to reverse for them.
+            if b.transactions:
+                _cb = b.transactions[0]
+                if _cb.inputs and _is_coinbase_prev(_cb.inputs[0][0]):
+                    for _amount, _script in _cb.outputs:
+                        if _amount <= 0:
+                            continue
+                        try:
+                            _s = _script.decode('utf-8')
+                        except (UnicodeDecodeError, ValueError):
+                            continue
+                        if len(_s) >= 26 and validate_address(_s):
+                            self.balances[_s] = self.balances.get(_s, 0) - _amount
+                            if self.balances[_s] <= 0:
+                                self.balances.pop(_s, None)
             for tx in b.transactions[1:]:
                 for amount, script in tx.outputs:
                     addr = self._script_to_addr(script)
@@ -1353,15 +1422,13 @@ class ConsensusEngine:
         for tx in undone_txs:
             self.mempool.add(tx, self.utxo_set)
 
-        # 4. Difficulty now reflects the new chain (held during post-load
-        # warm-up — the gap window needs time to refresh with real gaps)
-        if len(self.blocks) > 0 and (len(self.blocks) - 1) % self.retarget_period == 0:
-            if self._retarget_warmup > 0:
-                self._retarget_warmup -= 1
-            else:
-                self.current_difficulty = retarget_difficulty_bits(
-                    self.current_difficulty, self.blocks, self.block_time
-                )
+        # 4. Difficulty: chain-derived from the reorganized chain
+        # (2026-12-15, Review 03 §05 — same shared function as the accept
+        # path, so a reorg replay and a fresh canonical replay land on
+        # identical difficulty state)
+        self.current_difficulty = derive_chain_difficulty(
+            self.blocks, self.retarget_period, self.block_time,
+            default_bits=self._initial_difficulty)
 
         logger.info(f"✅ Reorg complete — new tip at height {len(self.blocks) - 1}")
         self._process_orphans_for(self.tip.header.hash)
@@ -1439,12 +1506,36 @@ class ConsensusEngine:
                 addr = self._script_to_addr(script)
                 self.balances[addr] = self.balances.get(addr, 0) + amount
 
-    def add_transaction(self, tx: Transaction) -> Tuple[bool, str]:
+    def reconcile_state_from_chain(self, from_height: int = 0):
+        """Replay derived balances for blocks (from_height, tip] into the
+        existing balances dict — additive, object identity preserved
+        (testnet.py holds the same dict).
+
+        Review 03 §04 P0-2: the persisted state dump is a warm-start hint;
+        the canonical block list is the source of truth. A crash between a
+        block append and the next state dump leaves the dump stale by
+        exactly the un-dumped span — replaying that span before work is
+        served repairs it. v2 coinbase credits and transfer effects are
+        consensus-derivable and replayed here; v1 coinbase credits and
+        faucet/synthetic mints are node-layer overlays (applied outside
+        the engine) — callers choose from_height so the replay span
+        contains none of them, or re-apply them afterwards. Genesis
+        (height 0) is never credited by the runtime accept path.
         """
-        Add a transaction to the mempool.
+        for h in range(max(0, from_height) + 1, len(self.blocks)):
+            self._update_balances(self.blocks[h], h)
+        return self.balances
+
+    def add_transaction(self, tx: Transaction) -> Tuple[bool, str]:
+        """Add a transaction to the mempool — serialized under the engine
+        state lock (mempool mutation races accept_block's remove_batch).
 
         Returns (success, reason).
         """
+        with self._state_lock:
+            return self._add_transaction_impl(tx)
+
+    def _add_transaction_impl(self, tx: Transaction) -> Tuple[bool, str]:
         # height = next block height: a tx is relayable iff it would be
         # valid in the block that confirms it (spend floors are inclusive
         # at lock_until).

@@ -482,6 +482,73 @@ def retarget_difficulty_bits(current_bits: int, blocks: list,
                                               target_block_time)
 
 
+class _ChainHeadView:
+    """Read-only view of blocks[0:boundary] that never materializes the
+    underlying sequence (Review 03 §05 boot determinism). The controller
+    needs only __len__, a 21-header slice and a ≤4320-step backward scan —
+    all resolve per-item through the source sequence, so a LazyBlockList
+    stays lazy (a Pi boot derives difficulty without loading the chain
+    into RAM)."""
+
+    def __init__(self, seq, boundary: int):
+        self._seq = seq
+        self._n = max(0, min(int(boundary), len(seq)))
+
+    def __len__(self) -> int:
+        return self._n
+
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            start, stop, step = i.indices(self._n)
+            return [self._seq[j] for j in range(start, stop, step or 1)]
+        if i < 0:
+            i += self._n
+            if i < 0:
+                raise IndexError(i)
+        if i >= self._n:
+            raise IndexError(i)
+        return self._seq[i]
+
+
+def derive_chain_difficulty(blocks, retarget_period: int,
+                            target_block_time: int,
+                            default_bits: int = 13) -> int:
+    """Chain-derived current difficulty — the value the runtime would be
+    holding after accepting the tip (Review 03 §05 boot determinism,
+    2026-12-15).
+
+    Replaces the boot clamp (seed force-13) and the QUARTZ_PEERS
+    boot-restore: both were local-state policies an independent replayer
+    could not reproduce. This recomputes difficulty purely from block
+    headers, matching the engine's accept-path retarget exactly: the
+    retarget fires when the ACCEPTED block's height is a retarget
+    boundary, computed over the chain as it stood BEFORE that block
+    appended, with the accepted block's own claimed target as the base
+    bits (consensus enforces claimed == expected at accept). Between
+    boundaries the value carries over.
+
+    Used at boot (testnet.py), after accepts and after reorgs — one
+    shared function, so a fresh replay and a live node land on the same
+    difficulty state at every height.
+    """
+    if not blocks:
+        return default_bits
+    period = max(1, int(retarget_period))
+    tip_height = len(blocks) - 1
+
+    def _clamp(x):
+        return max(1, min(32, int(x)))
+
+    if tip_height <= 0:
+        return _clamp(blocks[0].header.difficulty_target)
+    boundary = tip_height - (tip_height % period)   # last boundary ≤ tip
+    if boundary <= 0:
+        return _clamp(blocks[0].header.difficulty_target)
+    return retarget_difficulty_bits(
+        blocks[boundary].header.difficulty_target,
+        _ChainHeadView(blocks, boundary), target_block_time)
+
+
 def verify_checkpoint(height: int, block_hash: bytes) -> bool:
     """Verify a block against known checkpoints.
 

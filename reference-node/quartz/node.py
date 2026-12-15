@@ -20,7 +20,7 @@ from .blockchain import (
     Block, BlockHeader, Transaction, Block as BlockType,
     compute_merkle_root, get_block_reward,
     RETARGET_PERIOD, DIFFICULTY_BITS, BLOCK_TIME,
-    retarget_difficulty_bits,
+    retarget_difficulty_bits, derive_chain_difficulty,
 )
 from .crystal_hash import check_difficulty
 from .storage import LayeredStorage, StorageMode, AddressState
@@ -226,16 +226,18 @@ class QuartzNode:
             self.chain.append(block)
             logger.info(f"✅ Block accepted! Height: {self.height}")
 
-            # Difficulty retarget every RETARGET_PERIOD blocks
-            if self.height > 0 and self.height % RETARGET_PERIOD == 0:
-                current_bits = block.header.difficulty_target
-                new_bits = retarget_difficulty_bits(
-                    current_bits, self.chain, BLOCK_TIME)
-                if new_bits != current_bits:
-                    logger.info(f"📐 Difficulty retarget at block {self.height}: "
-                                f"{current_bits} → {new_bits} bits")
-                    # Update expected difficulty for next block template
-                    self._current_difficulty = new_bits
+            # Difficulty: chain-derived (2026-12-15, Review 03 §05) — the
+            # same shared function the seed uses at boot/accept/reorg, so
+            # independent nodes land on identical difficulty state
+            # (consistent enforcement across nodes).
+            _derived = derive_chain_difficulty(
+                self.chain, RETARGET_PERIOD, BLOCK_TIME,
+                default_bits=self._current_difficulty)
+            if _derived != self._current_difficulty:
+                logger.info(f"📐 Difficulty update at block {self.height}: "
+                            f"{self._current_difficulty} → {_derived} bits")
+                # Update expected difficulty for next block template
+                self._current_difficulty = _derived
 
             # Remove confirmed txs from mempool
             for tx in block.transactions:

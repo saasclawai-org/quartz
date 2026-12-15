@@ -4,6 +4,7 @@ Quartz consensus engine tests — UTXO set, mempool, block validation, fork choi
 
 import pytest
 import hashlib
+import struct
 import time
 import sys
 import os
@@ -528,7 +529,13 @@ class TestConsensusEngine:
         template = engine.build_block_template(b'\x00' * 6)
         assert template is not None
         assert len(template.transactions) >= 1  # at least coinbase
-        assert template.transactions[0].inputs[0][0] == b'\x00' * 32  # coinbase null input
+        # v3 coinbase height commitment (2026-12-15): the legacy expectation
+        # (all-zero prev_hash slot) predates coinbase v3 — v3 commits the
+        # full block height BIP34-style in that slot (the Review 01
+        # TXID-collision fix; stale-assertion flag in Review 03 §05).
+        prev_slot = template.transactions[0].inputs[0][0]
+        assert prev_slot[:4] == struct.pack('>I', 1)   # template height
+        assert prev_slot[4:] == b'\x00' * 28
 
     def _mine_on(self, prev_block, height, difficulty=12, miner_id=b'\x00' * 6):
         """Mine a coinbase-only block on top of prev_block."""
