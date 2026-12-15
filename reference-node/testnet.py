@@ -878,6 +878,19 @@ class QuartzChain:
             return None
         block = self.blocks[height]
         reward = get_block_reward(height)
+        # Miner payout address: v2/v3 coinbases pay the winner's wallet
+        # directly (output script = the address, ASCII). Legacy v1
+        # coinbases pay a sha256(miner_id) script — nothing to show.
+        # (Live-seed hotfix 2026-12-15, folded into the repo before the
+        # consensus-integrity deploy.)
+        _miner_address = None
+        if block.transactions and block.transactions[0].outputs:
+            try:
+                _s = block.transactions[0].outputs[0][1].decode('utf-8')
+                if _s and _s[0] in 'QR':
+                    _miner_address = _s
+            except Exception:
+                _miner_address = None
         return {
             "height": height,
             "hash": block.header.hash.hex(),
@@ -889,6 +902,7 @@ class QuartzChain:
             "nonce": block.header.nonce,
             "version": block.header.version,
             "miner_id": block.header.miner_id.hex(),
+            "miner_address": _miner_address,
             "tx_count": len(block.transactions),
             "reward_qz": reward / 1e8,
             "size_bytes": len(block.serialize()),
@@ -1884,7 +1898,11 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 _rate = self.chain._node_reg_rate = {}
             if len(_rate) > 10000:
                 _rate.clear()
-            _client = self.client_address[0]
+            # Rate-limit key: real client IP when proxied (nginx sends
+            # X-Real-IP) — without this every CF-proxied beat shares one
+            # 127.0.0.1 bucket and collides with other gateways.
+            # (Live-seed hotfix 2026-12-15, folded into the repo.)
+            _client = self.headers.get('X-Real-IP') or self.client_address[0]
             if _now - _rate.get(_client, 0) < 20:
                 self.json_error(429, 'slow down')
                 return
@@ -2615,7 +2633,7 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 _rate = self.chain._node_reg_rate = {}
             if len(_rate) > 10000:
                 _rate.clear()
-            _client = self.client_address[0]
+            _client = self.headers.get('X-Real-IP') or self.client_address[0]
             if _now - _rate.get(_client, 0) < 20:
                 self.json_error(429, 'slow down')
                 return
