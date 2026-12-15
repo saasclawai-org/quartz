@@ -1,51 +1,63 @@
-# Draft email to Jaroslav — 2026-12-15 (Review 03 response)
+# Draft email to Jaroslav — 2026-12-15 v2 (Review 04 reply: plan first)
 
-Subject: Re: Engineering Review 03 — all findings confirmed, P0 corrections shipped, testnet reset executed
+Subject: Re: Independent Technical Review 04 — findings verified, plan and track attached
 
 Jaroslav,
 
-Thank you for Review 03 — this was the most consequential pass yet, and every finding reproduced on our side exactly. Below is what we did with it.
+Review 04 arrived at exactly the right moment — we had just shipped the Review 03 corrections, and your autonomy experiment then stress-tested the node from a direction code review alone would not have reached. Before the plan, three short notes: all eight of your findings are confirmed against our current tree; your source SHA-256 hashes match our deployed files exactly, so your audit is pinned to precisely the code we run; and one of your "open questions" turned out to be a confirmed defect on our side — your P1-5 instinct about reorg-after-restart was right, and we verified it in code before reading your recommendation to test it. Here is the plan you asked for.
 
-## 1. Your decision request #1 — the historical corruption is confirmed and explained
+## 1. The plan — Verification & Decentralization Track
 
-We preserved the seed journal for the full incident window (Dec 11 20:00 → Dec 13 01:00 UTC, 87,805 lines) and mined it for all 25 excluded blocks:
+Your objective is ours: every full node validates the chain, determines the correct branch and reconstructs monetary state without trusting the seed or any individual peer. The track below is mapped to your finding numbers, with your acceptance criteria adopted as our gates. Sequencing: engine correctness first (small), then the gates, then the trustless core.
 
-- **All 25 exclusions are concurrent sibling acceptance races.** 24 race events: 23 doubles and one triple (three blocks accepted simultaneously at 12-12 10:55:30). Each event shows the adjacent, silent validation prints at the same height in the same journal second — the tip-path double-accept signature.
-- **All 25 pairs are genuinely distinct candidates** — different coinbase addresses and different transaction sets in every pair. These are real fleet mining races, not mesh-relay duplicate submissions. (Nonce coincidences in 10/25 are a difficulty-4 scan artifact.)
-- **All 24 events fall between Dec 11 21:44:29 and Dec 13 00:24:38 UTC — entirely before the December 13 adoption lock shipped (~11:03–11:17).** The last excluded block is 00:24:22/38; the quiet gap before the lock is consistent with low overnight hashrate (the race needs near-simultaneous sibling finds).
-- One additional mechanism detail your report implied: the racing losers were not merely appended out of order — they ran apply_block before orphaning, so their coinbase/tx effects hit state. That is what makes the 1,050 QZ drift a state-level issue, not just a list-order issue.
+**VD-1 — Fork choice and peer selection** (your P0-2, P0-3)
+Chainwork-based peer selection with peer-reported work demoted to a discovery hint; the length gate in `_handle_fork` removed so cumulative work is always compared; common-ancestor branch validation with difficulty derived in the candidate-branch context.
+Gate (yours): shorter-but-heavier wins; longer-lighter does not; invalid candidates never replace the active chain. Unit tests for shorter/heavier, equal-length/heavier, longer/lighter, equal-work and invalid-difficulty branches.
 
-So: yes — the December 13 adoption synchronization explains the historical corruption, and your engine-level reproducer proves the deeper point that the lock at the HTTP layer was the wrong place for the guarantee.
+**VD-2 — Undo-log durability and reorg-after-restart** (your P1-5, upgraded to defect)
+The undo log is rebuilt deterministically from blocks during the init replay, so reorgs after restart restore spent inputs correctly. Regression test: restart → reorg across a transfer block → UTXO set identical to fresh canonical replay. Covers your auxiliary-index, OTS-persistence and MAX_REORG_DEPTH policy checks.
 
-## 2. Your P0 corrections — all implemented and deployed
+**VD-3 — Genesis and consensus-parameter pinning** (your P0-6, including the environment point)
+Genesis mismatch: halt-and-alert on mainnet; the testnet reset behaviour moves behind an explicit operator configuration. Consensus-critical parameters (controller selection, activation heights, algorithm rules, PoW mode) move out of environment variables into pinned, chain-visible configuration — two nodes must not be able to silently run different consensus rules.
+Gate (yours): a mainnet node retains its active chain when presented with a different genesis; explicit testnet reset behaviour separately tested.
 
-- **Engine-level serialization (your §04 P0-1).** `ConsensusEngine` now carries one re-entrant state lock; the entire validate → apply → append span is atomic per `accept_block` call across every caller (HTTP submits, the seed's own miner, peer sync). Your reproducer now behaves exactly as your locked variant: second sibling rejected with "fork has less work", chain stays intact. We kept your caveat in the code: any future move of PoW prechecks outside the lock must recheck parent, difficulty and UTXO-dependent rules at commit.
-- **Persistence atomicity and recoverability (your §04 P0-2).** Restart now verifies contiguous parent links by recomputing SHA-256 over each stored header blob and refuses to serve work on any breach. Derived balances carry a dump-height anchor and the boot path replays any span the last state dump missed (crash window). The state tables are warm-start hints; the block list is canonical.
-- **Reorg accounting (your §04 P0-3).** The rollback loop now reverses v2+ coinbase credits (address-script outputs credited by `_update_balances`), which was the exact gap you flagged in consensus.py:1307-1365. Regression test: a higher-work fork with different payouts leaves balances identical to a fresh canonical replay of the winning chain.
-- **Controller integration (your §05).** Boot difficulty is now chain-derived by one shared function used after accepts and after reorgs — the boot clamp (force-13), the QUARTZ_PEERS boot-restore, and the post-load warm-up hold are retired. Restart and replay now land on the same difficulty state by construction. Timestamp validation is chain-relative: a header may not lag its parent by more than 120 s and never more than 2 h ahead of wall clock. The freeze guard is now a specified fixed-step rule: −1 bit per 60 s while the tip is older than 10× the target, clamp [1, 32] — no shape-dependent floor — and it has its own unit tests. We agree the trigger is unavoidably wall-clock (a stall is the real-time absence of blocks); the response is fixed-step and chain-visible.
-- **The stale consensus test** — updated to v3 height-commitment semantics as you recommended, not reverted.
+**VD-4 — State self-derivation** (your P0-4, P0-5)
+Snapshot import discards peer-supplied state tables and rebuilds balances and UTXOs from the imported blocks by deterministic replay. Synthetic and faucet overlays become explicit testnet-only rules; mainnet issuance lives in validated transactions or a fixed genesis allocation.
+Gate (yours): valid blocks with inconsistent remote state → local balances and UTXOs identical to independent replay after sync and restart; a mainnet node cannot import external synthetic monetary state.
 
-Your acceptance gates are implemented as a regression suite (concurrent siblings on both storage backends, duplicate-submission idempotency, forced-failure reconciliation, reorg replay equivalence, dump/load anchor round-trip, tamper detection). Full suite: 419 passing, including your audit script as a permanent regression harness.
+**VD-5 — Snapshot validation before activation** (your P0-1)
+Candidate history is validated in isolated state — PoW, Merkle commitments, rewards, transaction rules, against the pinned genesis — before it replaces the live database; on any failure the prior chain and state are retained untouched.
+Gate (yours): malformed imports rejected with the prior chain intact; valid snapshots match independent replay.
 
-## 3. Your decision request #2 — testnet reset executed
+**VD-6 — Isolation liveness instrumentation** (your P1-1)
+Template origin, job ID, issuance time, parent hash, expiry and rejection reason instrumented in the gateway path — so stale-versus-unknown becomes diagnosable rather than anecdotal.
+Gate (yours): under sustained isolation, current locally issued jobs are recognized; stale or foreign work is rejected with a specific reason.
 
-We took your recovery advice ("do not silently rewrite history; agree on a testnet reset or a documented recovery policy") and Norman chose the reset:
+**VD-7 — CrystalHash variant specification** (your P1-2)
+One canonical algorithm and input encoding, or explicitly consensus-versioned variants with activation rules — riding the keyed-gate rollout already in progress (registered devices verify the keyed gate chain; unkeyed compatibility variants are pruned on a schedule).
+Gate (yours): independent implementations reproduce published test vectors and accept/reject the same blocks across firmware versions.
 
-- The old chain is archived intact: the frozen snapshot you audited, the pre-reset chain.db (SHA-256 recorded), the full incident journal, and your Review 03 package all live in a dated backup directory.
-- The reset happened today at 16:55 UTC. New genesis: `00006397915cfa92b142b04f6bc6150ecf73bd9271e13000299b8a8576e822b7`. The new chain carries the new difficulty controller from block 0, chain-relative timestamps, and the engine-level lock from genesis.
-- Our standby reference node re-bootstrapped from the seed snapshot and agrees on the new genesis — the independent-node replay gate is live on our side, and we would like your node to do the same as the acceptance pass for this phase.
-- One honest follow-up from the reset: our new integrity refusal fires before the standby's genesis-mismatch auto-resync, which left the standby crash-looping on its stale local copy until we cleared it manually. The refusal should chain into peer resync when peers are configured. We will fix that ordering next — your §04 "on restart, reconcile before serving work" gate caught a real operational edge we had not considered.
+Sequencing: VD-1 → VD-2 → VD-3 → VD-4 → VD-5 → VD-6 → VD-7. The first two are small and close the sharpest correctness holes; VD-4 and VD-5 together are the trustless core you named as the objective. Your dual-node replay gates each phase before we call it done — the same acceptance role as the last round, now with isolated-node tests for the synchronization items.
 
-## 4. Your decision requests #3 and #4 — agreed on both
+## 2. The verification behind the plan
 
-- The per-identity cap stays what it honestly is: transparent operational policy, not consensus-level fairness. Your table (4 identities = 100% of expected hourly output) is exactly the hole the costly-identity design (registration bonds) closes; that spec is queued behind consensus integrity, which is now done.
-- No hardware-exclusive mining claims and no partial/orphan rewards until the trust model and deduplication are proven. The eFuse/HMAC gate stays shipped as attribution infrastructure, not as an access permission.
+Your eight findings reproduced on our tree without exception. Three notes worth putting on the record:
 
-## 5. What we would value next
+- The 126 QZ recovery in your experiment used the snapshot path — parent mismatch at 217, resync to 234, incremental to 236 — and the balance correction came from peer-supplied state. We initially credited our coinbase-reversal fix; your report makes the mechanism explicit, and you are right: the recovery worked because of the trust-based behaviour your P0-4 flags. The reorg-level reversal remains covered by unit tests only, pending VD-2.
+- P1-5, verified: the undo log is rebuilt nowhere after restart — the rollback path pops it with an empty default, and spent-input restoration is conditional on the log being populated. A reorg after restart crossing a block with non-coinbase spends would permanently destroy those spendable outputs. The fix (deterministic rebuild at init) is VD-2, with your proposed test as the gate.
+- P1-4, agreed and scheduled into VD-1: the freeze-guard trigger is per-node wall clock by necessity — a stall is the real-time absence of blocks — but the response is fixed-step and chain-visible (the next header carries the descended bits). Two nodes can hold different difficulty during a stall; our design answer is that the work-rate controller remains the only cross-node difficulty authority, the guard is explicitly local liveness, and stall-window acceptance uses a bounded band rather than an exact claimed-bits match. Written up with the VD-1 tests.
 
-A Review 04 pass over the new chain would be the natural acceptance gate for this phase: independent replay from the new genesis (snapshot at `https://quartzchain.net/api/v1/snapshot`), the concurrency gates against the locked engine, and your read on the difficulty controller's descent from 16 back to the fleet equilibrium now that its inputs are purely chain data.
+P1-3 (miner_id zero): intentional for now — v2+ coinbases carry identity via the payout address and miner_id is a legacy field; long-term attribution rides the attestation registry rather than this field.
 
-Thanks again — the review-then-reproduce-then-fix loop between us has materially hardened the engine. The chain you will replay next is the first one where the accounting and the hash-linked history are the same thing by construction.
+## 3. Closing the loop on Review 03
+
+Brief, since the plan is the headline: the incident journal analysis confirmed all 25 orphaned blocks were concurrent sibling-acceptance races — 23 doubles and one triple, all distinct candidates, all before the December 13 lock — and the engine-level lock now blocks the reproducer outright. The testnet reset executed on the 15th (new genesis 00006397…, both our nodes replayed from it); your node resynced onto the new chain the same afternoon, which we took as a good sign. The per-identity throttle stays documented operational policy — your ceiling table is exactly the hole the registration-bond design closes, queued after this track. Hardware-exclusive mining claims stay postponed per your recommendation, with the eFuse/HMAC gate retained as attribution infrastructure.
+
+## 4. Working cadence
+
+We will start with VD-1 and VD-2 and send you the branch for dual-node acceptance before moving down the track. If your setup can run the Review 04 isolation methodology against each phase, that becomes the standing gate for the whole track — and a Review 05 over the trustless core once VD-4 and VD-5 land would be the natural mainnet-readiness checkpoint.
+
+As always: thank you for holding the second lens. The autonomy experiment was exactly the kind of test that finds what code review cannot.
 
 Best regards,
 Norman
