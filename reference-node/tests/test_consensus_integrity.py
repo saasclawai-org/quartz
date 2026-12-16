@@ -35,12 +35,15 @@ TARGET_BITS = 4          # difficulty bits → PoW threshold 1 << 252
 TS_BASE = 1797332200     # fixed epoch so tests are deterministic
 
 
-def mine_block(parent, height, tag):
+def mine_block(parent, height, tag, payout=None):
     """Coinbase-only block, payout by tag parity, difficulty TARGET_BITS.
 
-    Parity: odd tag → ADDR_A, even tag → ADDR_B.
+    Parity: odd tag → ADDR_A, even tag → ADDR_B. An explicit `payout`
+    overrides the parity (used by the VD-2 spend tests: the coinbase must
+    pay a key whose address the test controls, so the transfer binds).
     """
-    payout = ADDR_A if tag % 2 == 1 else ADDR_B
+    if payout is None:
+        payout = ADDR_A if tag % 2 == 1 else ADDR_B
     b = Block(BlockHeader(
         prev_block_hash=parent.header.hash if parent else bytes(32),
         timestamp=TS_BASE + height,

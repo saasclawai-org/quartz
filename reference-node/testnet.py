@@ -841,6 +841,10 @@ class QuartzChain:
             "height": len(self.blocks) - 1,
             "best_hash": self.blocks[-1].header.hash.hex() if self.blocks else None,
             "genesis_hash": self.blocks[0].header.hash.hex() if self.blocks else None,
+            # 2026-12-16 (Review 04 P0-2): cumulative chainwork reported so
+            # peers select by work, not height. Peer-reported work is a
+            # discovery hint only — fork resolution stays local.
+            "chainwork": getattr(self.consensus, 'chainwork', 0),
             "difficulty": self.current_difficulty,
             "block_time": TESTNET_BLOCK_TIME,
             "total_supply": total_supply,
@@ -3959,6 +3963,33 @@ def _resolve_peers():
     return [sync] if sync else []
 
 
+def pick_best_peer(peer_infos):
+    """Select the sync peer by reported cumulative chainwork, height as
+    the tiebreak/fallback (Review 04 P0-2, 2026-12-16). Peer-reported work
+    is a discovery hint only — fork resolution stays local to the
+    consensus engine. Peers that don't report chainwork (old nodes) fall
+    back to height. Returns (peer, height, best_hash, genesis_hash) for
+    the winner, or (None, -1, '', '') when no peer answered."""
+    best_peer, best_key, best_hash, best_genesis = None, (-1, -1), '', ''
+    for p, info in peer_infos:
+        try:
+            h = int(info.get('height', 0))
+        except Exception:
+            h = 0
+        try:
+            w = int(info.get('chainwork', 0) or 0)
+        except Exception:
+            w = 0
+        key = (w, h)
+        if key > best_key:
+            best_peer, best_key = p, key
+            best_hash = info.get('best_hash', '')
+            best_genesis = info.get('genesis_hash', '')
+    if best_peer is None:
+        return (None, -1, '', '')
+    return (best_peer, best_key[1], best_hash, best_genesis)
+
+
 def _snapshot_resync(peer, local_height):
     """Full snapshot pull from peer (bootstrap / deep divergence).
     Returns new height if swapped in, else None."""
@@ -4070,17 +4101,20 @@ def standby_sync():
 
     while True:
         try:
-            best_peer, best_height, best_hash, best_genesis = None, -1, '', ''
+            # 2026-12-16 (Review 04 P0-2): peer selection by reported
+            # cumulative chainwork — height alone can favor a longer
+            # low-work chain. Peer-reported work is a discovery hint only;
+            # fork resolution stays local to the consensus engine. Peers
+            # that don't report chainwork fall back to height.
+            infos = []
             for p in peers:
                 try:
                     info = json.loads(_http_get(p + '/api/v1/info', timeout=15).decode())
-                    h = int(info.get('height', 0))
-                    if h > best_height:
-                        best_peer, best_height, best_hash = p, h, info.get('best_hash', '')
-                        best_genesis = info.get('genesis_hash', '')
+                    infos.append((p, info))
                 except Exception as e:
                     print(f"⚠️ peer {p}: {type(e).__name__} (skipping this poll)",
                           flush=True)
+            best_peer, best_height, best_hash, best_genesis = pick_best_peer(infos)
             chain = QuartzAPIHandler.chain
             local_height = len(chain.blocks)
 

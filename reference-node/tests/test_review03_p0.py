@@ -29,7 +29,7 @@ from testnet import freeze_guard_next_bits
 # reuse the harness pieces from the integrity suite
 from test_consensus_integrity import (
     ADDR_A, ADDR_B, REWARD, TARGET_BITS, TS_BASE,
-    mine_block, make_engine,
+    mine_block, make_engine, broken_links,
 )
 
 

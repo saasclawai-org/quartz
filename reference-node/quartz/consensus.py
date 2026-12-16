@@ -971,7 +971,24 @@ class ConsensusEngine:
         self._block_index: Dict[bytes, Block] = {}
         self._main_height: Dict[bytes, int] = {}
         self._children: Dict[bytes, List[bytes]] = {}
+        # Fork-tree heights: hash → height for fork/orphan blocks (main-
+        # chain heights live in _main_height). Needed so a fork block whose
+        # PARENT is another fork block validates at its true branch height —
+        # the old code fell back to the tip height, failing the coinbase
+        # height commitment for every deep branch (Review 04 P0-3 follow-
+        # up, 2026-12-16: exposed by the length-gate removal).
+        self._fork_heights: Dict[bytes, int] = {}
+        # block hash → [UTXO] spent while applying that block. Rebuilt
+        # deterministically from blocks during _rebuild_utxo_set (Review 04
+        # P1-5, 2026-12-16): a reorg after restart must restore the inputs
+        # pre-restart blocks consumed, which needs the log populated from
+        # chain data — an empty log silently destroys those UTXOs.
         self._undo_log: Dict[bytes, List[UTXO]] = {}
+        # Cumulative chainwork of the active chain (Review 04 P0-2):
+        # Σ chain_work(bits). Maintained incrementally at every mutation
+        # (init rebuild, Path-A accept, reorg undo/apply/rollback) and
+        # exposed as .chainwork for chainwork-based peer selection.
+        self._chainwork = 0
 
         # 2026-12-15 P0 (Jaroslav Review 03 §03/§04): one re-entrant engine
         # state lock. Every state transition (accept_block in all paths,
@@ -995,9 +1012,12 @@ class ConsensusEngine:
             self._index_main_chain(_b, _h)
 
     def _rebuild_utxo_set(self):
-        """Rebuild UTXO set from all blocks in chain."""
+        """Rebuild UTXO set, undo log and cumulative chainwork from all
+        blocks in chain."""
         self.utxo_set = UTXOSet()
+        self._chainwork = 0
         for height, block in enumerate(self.blocks):
+            self._chainwork += chain_work(block.header.difficulty_target)
             for tx in block.transactions:
                 # Add outputs (covenant spend-floors recomputed from
                 # consensus rules — rebuilds are rule-faithful by design)
@@ -1011,12 +1031,24 @@ class ConsensusEngine:
                         lock_until=_output_lock_height(tx, script, height),
                     ))
 
-            # Remove spent inputs (non-coinbase only)
+            # Remove spent inputs (non-coinbase only) and record them in
+            # the undo log — a reorg after restart must restore the inputs
+            # pre-restart blocks consumed (Review 04 P1-5, 2026-12-16).
             for tx in block.transactions[1:]:
                 for prev_hash, idx, _, _ in tx.inputs:
-                    self.utxo_set.remove(prev_hash, idx)
+                    _spent = self.utxo_set.remove(prev_hash, idx)
+                    if _spent is not None:
+                        self._undo_log.setdefault(block.header.hash, []).append(_spent)
 
-        logger.info(f"UTXO set rebuilt: {len(self.utxo_set)} outputs from {len(self.blocks)} blocks")
+        logger.info(f"UTXO set rebuilt: {len(self.utxo_set)} outputs, "
+                    f"{len(self._undo_log)} undo entries from {len(self.blocks)} blocks")
+
+    @property
+    def chainwork(self) -> int:
+        """Cumulative chainwork of the active chain (Review 04 P0-2).
+        Peer selection compares this — height alone can favor a longer
+        low-work chain."""
+        return self._chainwork
 
     @property
     def height(self) -> int:
@@ -1141,6 +1173,7 @@ class ConsensusEngine:
             # Add to chain + index (height-keyed main-chain entry)
             self.blocks.append(block)
             self._index_main_chain(block, height)
+            self._chainwork += chain_work(block.header.difficulty_target)
 
             # Difficulty: chain-derived (2026-12-15, Review 03 §05) — one
             # shared function over pure chain data replaces the inline
@@ -1172,7 +1205,13 @@ class ConsensusEngine:
         if h in self._block_index or h in self._main_height:
             return
         self._block_index[h] = block
-        self._children.setdefault(block.header.prev_block_hash, []).append(h)
+        ph = block.header.prev_block_hash
+        ph_height = self._main_height.get(ph)
+        if ph_height is None:
+            ph_height = self._fork_heights.get(ph)
+        self._fork_heights[h] = (ph_height + 1) if ph_height is not None \
+            else len(self.blocks)
+        self._children.setdefault(ph, []).append(h)
 
     def _index_main_chain(self, block: Block, height: int):
         """Height-key a main-chain block (2026-12-13 sqlite storage port).
@@ -1275,15 +1314,16 @@ class ConsensusEngine:
 
         branch.reverse()  # oldest → newest
         depth = len(self.blocks) - 1 - fork_index  # blocks to undo
-        if len(branch) + fork_index < len(self.blocks):
-            # Branch is shorter/equal length from fork point — can't have
-            # more work at equal difficulty; skip (still indexed).
-            logger.info(f"Fork block stored (branch behind active chain): "
-                       f"fork at {fork_index}, branch len {len(branch)}, depth {depth}")
-            self._process_orphans_for(block.header.hash)
-            return (False, "fork has less work")
-
-        # Branch reaches at least equal length; compare cumulative work
+        # 2026-12-16 (Review 04 P0-3): the length shortcut is REMOVED —
+        # cumulative chainwork is the sole fork-choice criterion. The old
+        # gate rejected strictly-shorter branches before comparing work,
+        # which excludes valid shorter-but-heavier branches (possible after
+        # a difficulty drop: 10 blocks @ 13 bits outweigh 15 @ 12 bits —
+        # Jaroslav Review 04 §03). Equal-length branches were already
+        # compared; now every candidate is, and the reorg applies each
+        # branch block with difficulty derived in the candidate-branch
+        # context. Rejection reason is unchanged for genuinely lighter
+        # forks; invalid branches roll back cleanly (regression-tested).
         branch_work = sum(chain_work(b.header.difficulty_target) for b in branch)
         active_work = sum(chain_work(b.header.difficulty_target)
                           for b in self.blocks[fork_index + 1:])
@@ -1300,12 +1340,15 @@ class ConsensusEngine:
 
     def _validate_fork_block(self, block: Block, parent: Block) -> Tuple[bool, str, int]:
         """Structural validation for a fork block (no UTXO-state checks)."""
-        parent_height = None
-        # find parent height on active chain if present; else approximate
-        for i in range(len(self.blocks) - 1, -1, -1):
-            if self.blocks[i].header.hash == parent.header.hash:
-                parent_height = i
-                break
+        # Parent height: main-chain blocks are height-keyed (_main_height);
+        # fork-tree blocks carry their branch height (_fork_heights). The
+        # old code scanned ONLY the main chain — a fork block whose parent
+        # was another fork block fell back to the tip height, failing the
+        # coinbase height commitment for every deep branch (Review 04 P0-3
+        # follow-up, 2026-12-16).
+        parent_height = self._main_height.get(parent.header.hash)
+        if parent_height is None:
+            parent_height = self._fork_heights.get(parent.header.hash)
         height = (parent_height + 1) if parent_height is not None else len(self.blocks)
 
         # Reuse validate_block but skip linkage vs tip and UTXO-state checks
@@ -1337,6 +1380,7 @@ class ConsensusEngine:
         balances_snap = dict(self.balances)
         old_blocks = list(self.blocks)
         old_undo = {h: list(u) for h, u in self._undo_log.items()}
+        old_work = self._chainwork
 
         def rollback(reason: str) -> Tuple[bool, str]:
             self.utxo_set.restore(utxo_snap)
@@ -1348,6 +1392,7 @@ class ConsensusEngine:
                                  for i, blk in enumerate(old_blocks)}
             self._undo_log.clear()
             self._undo_log.update(old_undo)
+            self._chainwork = old_work
             logger.error(f"Reorg rolled back: {reason}")
             return (False, f"reorg failed: {reason}")
 
@@ -1355,6 +1400,7 @@ class ConsensusEngine:
         undone_txs = []
         while len(self.blocks) - 1 > fork_index:
             b = self.blocks.pop()
+            self._chainwork -= chain_work(b.header.difficulty_target)
             # no longer main-chain — keep it strongly reachable for the
             # fork tree (forks of the abandoned chain can still attach)
             self._pin_fork_block(b)
@@ -1417,6 +1463,7 @@ class ConsensusEngine:
             self._update_balances(b, height, spent_utxos=spent_log)
             self.blocks.append(b)
             self._index_main_chain(b, height)
+            self._chainwork += chain_work(b.header.difficulty_target)
 
         # 3. Return undone txs to the mempool
         for tx in undone_txs:
