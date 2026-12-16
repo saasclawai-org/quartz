@@ -1633,26 +1633,48 @@ fun SettingsScreen(bleManager: QuartzBLEManager, onWalletDeleted: () -> Unit = {
     var deleted by remember { mutableStateOf(false) }
     var showForgetMiner by remember { mutableStateOf(false) }
     var forgetResult by remember { mutableStateOf<String?>(null) }
+    var nodeSavedMsg by remember { mutableStateOf<String?>(null) }
+    var nodeErr by remember { mutableStateOf<String?>(null) }
+    var minerNode by remember { mutableStateOf<String?>(null) }
+    var minerNodeMsg by remember { mutableStateOf<String?>(null) }
 
     Column(modifier = Modifier.fillMaxSize().padding(20.dp)) {
         Text("Settings", fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(24.dp))
 
+        Text("🌐 Wallet node", color = QuartzAccent, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             value = nodeUrl,
-            onValueChange = { nodeUrl = it },
-            label = { Text("Node URL") },
+            onValueChange = { nodeUrl = it; nodeErr = null },
+            label = { Text("Wallet node URL") },
             placeholder = { Text(SoftwareWallet.DEFAULT_NODE_URL) },
-            supportingText = { Text("e.g. http://192.168.1.42:21100 (your Pi) — tap Save to apply") },
+            supportingText = { Text("The node this app talks to for balances and sends. " +
+                "Your miner's node is separate — set it on the ⛏ Miner card below.") },
             modifier = Modifier.fillMaxWidth(),
-            singleLine = true
+            singleLine = true,
+            isError = nodeErr != null
         )
+        nodeErr?.let {
+            Spacer(Modifier.height(4.dp))
+            Text(it, fontSize = 12.sp, color = QuartzOrange)
+        }
         Spacer(Modifier.height(8.dp))
         Row {
             Button(
                 onClick = {
-                    SoftwareWallet.setNodeUrl(nodeUrl)
+                    val url = nodeUrl.trim()
+                    if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                        nodeErr = "URL must start with http:// or https://"
+                        return@Button
+                    }
+                    SoftwareWallet.setNodeUrl(url)
                     prefs.edit().putString("node_url", SoftwareWallet.NODE_URL).apply()
+                    nodeUrl = url
+                    nodeErr = null
+                    nodeSavedMsg = "✓ Saved — wallet node: $url"
+                    android.widget.Toast.makeText(context, "Wallet node saved",
+                        android.widget.Toast.LENGTH_SHORT).show()
                 },
                 modifier = Modifier.height(44.dp)
             ) { Text("Save Node") }
@@ -1662,19 +1684,16 @@ fun SettingsScreen(bleManager: QuartzBLEManager, onWalletDeleted: () -> Unit = {
                     nodeUrl = SoftwareWallet.DEFAULT_NODE_URL
                     SoftwareWallet.setNodeUrl(SoftwareWallet.DEFAULT_NODE_URL)
                     prefs.edit().remove("node_url").apply()
+                    nodeErr = null
+                    nodeSavedMsg = "↺ Reset to default (${SoftwareWallet.DEFAULT_NODE_URL})"
                 },
                 modifier = Modifier.height(44.dp)
             ) { Text("Reset") }
         }
-        Spacer(Modifier.height(16.dp))
-
-        OutlinedTextField(
-            value = "USD",
-            onValueChange = {},
-            label = { Text("Currency") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-        )
+        nodeSavedMsg?.let {
+            Spacer(Modifier.height(6.dp))
+            Text(it, fontSize = 12.sp, color = QuartzMuted)
+        }
         Spacer(Modifier.height(24.dp))
 
         /* v0.2.35: miner reset — stale bonds after a board erase/reflash
@@ -1698,6 +1717,57 @@ fun SettingsScreen(bleManager: QuartzBLEManager, onWalletDeleted: () -> Unit = {
                     modifier = Modifier.fillMaxWidth().height(44.dp)
                 ) { Text("🔗 Forget Quartz Miner") }
                 forgetResult?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, fontSize = 12.sp, color = QuartzMuted)
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("⛏ Miner node", color = QuartzAccent, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Where this board submits blocks. Read it over BLE, edit, send back — " +
+                    "the board reboots and mines to the new endpoint.",
+                    fontSize = 12.sp, color = QuartzMuted
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        bleManager.readNodeEndpoint { spec ->
+                            minerNode = spec
+                            minerNodeMsg = if (spec != null) "Current: $spec"
+                                           else "Could not read — pair a miner on the Miner tab first."
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(44.dp)
+                ) { Text("📖 Read node from miner") }
+                minerNode?.let {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = minerNode ?: "",
+                        onValueChange = { minerNode = it },
+                        label = { Text("Miner node (host[:port] — no scheme)") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            val spec2 = (minerNode ?: "").trim()
+                                .removePrefix("https://").removePrefix("http://")
+                            if (spec2.length < 7) {
+                                minerNodeMsg = "Endpoint too short — host[:port] only"
+                                return@Button
+                            }
+                            bleManager.writeNodeEndpoint(spec2) { ok ->
+                                if (ok) {
+                                    bleManager.rebootMiner { }
+                                    minerNodeMsg = "✓ Sent — board reboots and mines to $spec2"
+                                } else minerNodeMsg = "Send failed — is a miner connected?"
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                    ) { Text("📤 Send to miner") }
+                }
+                minerNodeMsg?.let {
                     Spacer(Modifier.height(6.dp))
                     Text(it, fontSize = 12.sp, color = QuartzMuted)
                 }

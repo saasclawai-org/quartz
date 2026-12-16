@@ -6,6 +6,7 @@
 #include "quartz_ble.h"
 #include "quartz_wifi.h"
 #include "quartz_pay.h"     /* v089.12: relay over BLE (0A0C/0A0D) */
+#include "nvs.h"            /* v089.23: node endpoint staging (0A0E) */
 #include "esp_timer.h"
 #include "quartz_wallet.h"
 
@@ -51,6 +52,8 @@ static uint16_t s_reboot_handle = 0;
  * (the v089.6 +1 handle bug: mid-table additions shift every handle) */
 static uint16_t s_relay_status_handle = 0;
 static uint16_t s_relay_cmd_handle = 0;
+/* v089.23: node endpoint char (0A0E) */
+static uint16_t s_node_handle = 0;
 static char s_relay_json[256] = "{\"v\":1}";
 static bool s_connected = false;
 static uint16_t s_conn_handle = 0xFFFF;
@@ -140,6 +143,14 @@ static uint8_t s_relay_cmd_uuid128[16] = {
     0x00, 0x10, 0x00, 0x00, 0x0D, 0x0A, 0x00, 0x00
 };
 
+/* v089.23: node endpoint char UUID: 00000A0E-... (read current host[:port],
+ * bonded write to stage a new one; the phone then writes the reboot char
+ * to apply — the boot parser rejects schemes, host[:port] only) */
+static uint8_t s_node_uuid128[16] = {
+    0xFB, 0x34, 0x9B, 0x5F, 0x80, 0x00, 0x00, 0x80,
+    0x00, 0x10, 0x00, 0x00, 0x0E, 0x0A, 0x00, 0x00
+};
+
 /* v086: BLE payloads must fit 31 bytes. The old scan-rsp (name 14 +
  * UUID 18 + conn-int 6 = 38 B) NEVER fit — config_adv_data failed, the
  * completion event never fired, and advertising never started on ANY
@@ -213,6 +224,9 @@ enum {
     QUARTZ_IDX_RELAY_STATUS_VAL,
     QUARTZ_IDX_RELAY_CMD_CHAR,
     QUARTZ_IDX_RELAY_CMD_VAL,
+    /* v089.23: node endpoint — APPEND-ONLY (handle-shift lesson) */
+    QUARTZ_IDX_NODE_CHAR,
+    QUARTZ_IDX_NODE_VAL,
     QUARTZ_IDX_NB,
 };
 
@@ -387,6 +401,17 @@ static esp_gatts_attr_db_t s_attr_db[QUARTZ_IDX_NB] = {
         {ESP_UUID_LEN_128, s_relay_cmd_uuid128, ESP_GATT_PERM_WRITE_ENCRYPTED,
          96, 0, NULL}
     },
+    /* v089.23: node endpoint — read current, bonded write (host[:port]) */
+    [QUARTZ_IDX_NODE_CHAR] = {
+        {ESP_GATT_AUTO_RSP},
+        {ESP_UUID_LEN_16, (uint8_t*)&s_char_decl_uuid16, ESP_GATT_PERM_READ,
+         sizeof(uint8_t), sizeof(uint8_t), (uint8_t*)&s_props_read_write}
+    },
+    [QUARTZ_IDX_NODE_VAL] = {
+        {ESP_GATT_AUTO_RSP},
+        {ESP_UUID_LEN_128, s_node_uuid128, ESP_GATT_PERM_READ | ESP_GATT_PERM_WRITE_ENCRYPTED,
+         64, 0, NULL}
+    },
 };
 
 static bool s_advertising = false;         /* v087: ADV_START_COMPLETE seen */
@@ -502,6 +527,15 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
         break;
 
     case ESP_GATTS_READ_EVT:
+        /* v089.23: node endpoint char (0A0E) — phone reads the current
+         * host[:port] the board mines to. */
+        if (param->read.handle == s_node_handle) {
+            char spec[72];
+            snprintf(spec, sizeof(spec), "%s:%d",
+                     quartz_wifi_node_host(), quartz_wifi_node_port());
+            esp_ble_gatts_set_attr_value(s_node_handle,
+                strlen(spec), (uint8_t*)spec);
+        }
         if (param->read.handle == s_stats_handle) {
             esp_ble_gatts_set_attr_value(s_stats_handle,
                 sizeof(struct mining_stats), (uint8_t*)&s_stats);
@@ -620,6 +654,42 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
                 char rreply[192];
                 quartz_pay_relay_cmd(rcmd, rreply, sizeof(rreply));
                 ESP_LOGI(TAG, "Relay over BLE: '%s' → %s", rcmd, rreply);
+            }
+        }
+        /* v089.23: node endpoint (0A0E) — bonded write, serial-command
+         * validation rules (host[:port] only, no scheme). Stages to NVS;
+         * the phone then writes the reboot char to apply. */
+        if (param->write.handle == s_node_handle) {
+            if (param->write.len > 0 && param->write.len < 64) {
+                char spec[64] = {0};
+                memcpy(spec, param->write.value, param->write.len);
+                spec[strcspn(spec, "\r\n")] = '\0';
+                size_t slen = strlen(spec);
+                bool ok = (slen >= 7 && slen < 64);
+                for (size_t i = 0; ok && i < slen; i++) {
+                    char cc = spec[i];
+                    if (!((cc >= 'a' && cc <= 'z') || (cc >= 'A' && cc <= 'Z') ||
+                          (cc >= '0' && cc <= '9') ||
+                          cc == '.' || cc == ':' || cc == '-' || cc == '/'))
+                        ok = false;
+                }
+                if (ok && strstr(spec, "://")) {
+                    ok = false;  /* a scheme poisons the NVS spec — host[:port] only */
+                    ESP_LOGW(TAG, "BLE node write: scheme not allowed");
+                }
+                if (ok) {
+                    nvs_handle_t h;
+                    if (nvs_open("qz_wifi", NVS_READWRITE, &h) == ESP_OK) {
+                        nvs_set_str(h, "node", spec);
+                        nvs_commit(h);
+                        nvs_close(h);
+                        ESP_LOGI(TAG, "Node endpoint staged via BLE: %s — reboot to apply", spec);
+                    } else {
+                        ESP_LOGE(TAG, "Node endpoint NOT staged — nvs_open(qz_wifi) failed");
+                    }
+                } else {
+                    ESP_LOGW(TAG, "BLE node write rejected: host[:port] only, 7-63 chars");
+                }
             }
         }
         break;

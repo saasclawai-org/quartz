@@ -46,6 +46,9 @@ class QuartzBLEManager(private val context: Context) {
         // Relay characteristics (v0.2.38 — firmware v089.12+, docs/RELAY-BLE-SPEC.md)
         val RELAY_STATUS_UUID: UUID = UUID.fromString("00000a0c-0000-1000-8000-00805f9b34fb")
         val RELAY_CMD_UUID: UUID = UUID.fromString("00000a0d-0000-1000-8000-00805f9b34fb")
+        // v0.2.39: node endpoint (0A0E) — read current + bonded write of
+        // host[:port]; the phone then writes the reboot char to apply
+        val NODE_UUID: UUID = UUID.fromString("00000a0e-0000-1000-8000-00805f9b34fb")
         val PIN_UNLOCK_UUID: UUID = UUID.fromString("00000a07-0000-1000-8000-00805f9b34fb")
         val PIN_STATUS_UUID: UUID = UUID.fromString("00000a08-0000-1000-8000-00805f9b34fb")
 
@@ -67,6 +70,8 @@ class QuartzBLEManager(private val context: Context) {
     var onSeedRead: ((List<String>) -> Unit)? = null
     var onWifiWriteResult: ((Boolean) -> Unit)? = null
     var onRelayWriteResult: ((Boolean) -> Unit)? = null   // v0.2.38: 0A0D command writes
+    var onNodeWriteResult: ((Boolean) -> Unit)? = null    // v0.2.39: 0A0E node writes
+    var onNodeReadResult: ((String?) -> Unit)? = null     // v0.2.39: 0A0E node reads
     var onSeedConfirmed: (() -> Unit)? = null
     var onConnectionChange: ((Boolean) -> Unit)? = null
     var onForgetComplete: (() -> Unit)? = null   // v0.2.38: forget → UI state reset + rescan
@@ -434,6 +439,29 @@ class QuartzBLEManager(private val context: Context) {
         /* fire-and-forget: the board restarts 500ms after the write —
          * the GATT callback may never arrive */
         onResult(writeEncrypted(REBOOT_UUID, byteArrayOf(1), "Reboot"))
+    }
+
+    /** v0.2.39: node endpoint (0A0E) — stage host[:port] on the board
+     *  (NVS write); the caller then reboots via rebootMiner() to apply.
+     *  The firmware rejects schemes — host[:port] only. */
+    fun writeNodeEndpoint(spec: String, onResult: (Boolean) -> Unit) {
+        onNodeWriteResult = onResult
+        if (!writeEncrypted(NODE_UUID, spec.toByteArray(Charsets.US_ASCII), "Miner node")) {
+            onNodeWriteResult = null
+            onResult(false)
+        }
+    }
+
+    /** v0.2.39: read the board's current node endpoint over BLE (0A0E). */
+    fun readNodeEndpoint(onResult: (String?) -> Unit) {
+        val gatt = connectedGatt ?: run { onResult(null); return }
+        val svc = gatt.getService(SERVICE_UUID) ?: run { onResult(null); return }
+        val ch = svc.getCharacteristic(NODE_UUID) ?: run { onResult(null); return }
+        onNodeReadResult = onResult
+        if (!gatt.readCharacteristic(ch)) {
+            onNodeReadResult = null
+            onResult(null)
+        }
     }
 
     /** v0.2.38: relay command (0A0D) — exact serial-CLI syntax:
@@ -996,6 +1024,12 @@ class QuartzBLEManager(private val context: Context) {
                     onRelayReadResult?.invoke(rs)
                     onRelayReadResult = null
                 }
+                NODE_UUID -> {
+                    val spec = String(value).trimEnd('\u0000')
+                    Log.i(TAG, "Miner node endpoint: $spec")
+                    onNodeReadResult?.invoke(spec)
+                    onNodeReadResult = null
+                }
             }
         }
 
@@ -1023,6 +1057,10 @@ class QuartzBLEManager(private val context: Context) {
                     RELAY_CMD_UUID -> {
                         onRelayWriteResult?.invoke(false)
                         onRelayWriteResult = null
+                    }
+                    NODE_UUID -> {
+                        onNodeWriteResult?.invoke(false)
+                        onNodeWriteResult = null
                     }
                     SEED_UUID -> {
                         if (pendingRecoveryWords != null) {
@@ -1079,6 +1117,10 @@ class QuartzBLEManager(private val context: Context) {
                 RELAY_CMD_UUID -> {
                     onRelayWriteResult?.invoke(true)
                     onRelayWriteResult = null
+                }
+                NODE_UUID -> {
+                    onNodeWriteResult?.invoke(true)
+                    onNodeWriteResult = null
                 }
                 REBOOT_UUID -> Log.i(TAG, "Reboot write acked — board restarting")
                 CONFIRM_UUID -> {
