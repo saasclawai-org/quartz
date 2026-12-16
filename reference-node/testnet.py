@@ -2909,6 +2909,19 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     if len(header_bytes) == 80:
                         _ph = header_bytes[4:36]
                         _mk = header_bytes[36:68]
+                        # 2026-12-16 stale-template fix: prev+merkle match
+                        # EVERY cached template for this tip+address (the
+                        # freeze-guard descent left ratchet-era templates at
+                        # bits 15-19 alongside fresh bits-1 ones, all sharing
+                        # prev+merkle) — the first-oldest match validated
+                        # submits against a dead difficulty ("1 != 19").
+                        # The difficulty field [72:76] is stable across
+                        # boards (only the timestamp [68:72] drifts), so
+                        # prefer an exact-difficulty match, fall back to the
+                        # old first-match behavior.
+                        _df = header_bytes[72:76]
+                        _tpl_inexact = None
+                        _relay_exact = None
                         for _t in list(_tpls.values()):
                             _hb = _t.get('hdr_bytes')
                             if _hb is None:
@@ -2917,11 +2930,21 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                                 except Exception:
                                     continue
                             if _hb[4:36] == _ph and _hb[36:68] == _mk:
+                                _exact = (_hb[72:76] == _df)
                                 if _t.get('address') == (miner_addr or ''):
-                                    _tpl = _t
-                                    break
-                                if _relay_tpl is None:
+                                    if _exact:
+                                        _tpl = _t
+                                        break
+                                    if _tpl is None and _tpl_inexact is None:
+                                        _tpl_inexact = _t
+                                elif _exact and _relay_exact is None:
+                                    _relay_exact = _t
+                                elif _relay_tpl is None:
                                     _relay_tpl = _t
+                        if _tpl is None:
+                            _tpl = _tpl_inexact
+                        if _tpl is None:
+                            _tpl = _relay_exact
                     # 2026-12-13 relay acceptance: mesh peers relay every
                     # find (~7.5 submissions/find observed) with their OWN
                     # wallet as the submitter — the old address-strict match
