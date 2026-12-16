@@ -1076,7 +1076,8 @@ class ConsensusEngine:
                        f"{old_diff} → {new_diff} bits")
         return new_diff
 
-    def validate_new_block(self, block: Block) -> Tuple[bool, str, int]:
+    def validate_new_block(self, block: Block,
+                           expected_difficulty_override: int = None) -> Tuple[bool, str, int]:
         """
         Validate a block that extends the current tip.
 
@@ -1089,7 +1090,14 @@ class ConsensusEngine:
         # applied post-accept in accept_block's retarget update. The
         # divergence between the two was the root cause of the 2026-12-11
         # 01:24-01:53 PoW-reject loop (mined-vs-claimed mismatch).
-        expected_diff = self.current_difficulty
+        # 2026-12-16 equal-race: the seed MAY serve per-miner difficulty
+        # (Kolka calibration) — the adopt path passes the SERVED job's
+        # target_bits so the header-vs-served check stays exact. Without
+        # the override the expected difficulty IS the current difficulty
+        # (unchanged behavior for every other caller).
+        expected_diff = (expected_difficulty_override
+                         if expected_difficulty_override is not None
+                         else self.current_difficulty)
 
         # Seed the one-time-slot view from storage so slots burned in
         # earlier blocks can never be reused (cross-block WOTS+ rule).
@@ -1114,7 +1122,8 @@ class ConsensusEngine:
             ots_used=ots_seed,
         )
 
-    def accept_block(self, block: Block) -> Tuple[bool, str]:
+    def accept_block(self, block: Block,
+                     expected_difficulty: int = None) -> Tuple[bool, str]:
         """
         Validate and accept a new block — SERIALIZED (2026-12-15 P0).
 
@@ -1143,9 +1152,10 @@ class ConsensusEngine:
         Returns (success, reason).
         """
         with self._state_lock:
-            return self._accept_block_impl(block)
+            return self._accept_block_impl(block, expected_difficulty)
 
-    def _accept_block_impl(self, block: Block) -> Tuple[bool, str]:
+    def _accept_block_impl(self, block: Block,
+                           expected_difficulty: int = None) -> Tuple[bool, str]:
         """accept_block body — caller MUST hold self._state_lock (RLock
         makes the re-entrant paths safe)."""
         # Structural validation (PoW, size, merkle, difficulty sanity)
@@ -1154,7 +1164,8 @@ class ConsensusEngine:
 
         if prev_hash == self.tip.header.hash:
             # Path A: extends tip — full validation against current state
-            is_valid, reason, total_fees = self.validate_new_block(block)
+            is_valid, reason, total_fees = self.validate_new_block(
+                block, expected_difficulty_override=expected_difficulty)
             if not is_valid:
                 return (False, reason)
 

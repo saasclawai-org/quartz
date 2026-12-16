@@ -258,6 +258,72 @@ def _shadow_work_rate(chain):
     return base
 
 
+# === 2026-12-16: Equal-race per-miner difficulty calibration (Kolka) ===
+# Norman-approved 2026-12-15 ("Ok work on both") + 2026-12-16 ("Yes please").
+# Spec: workspace/docs/quartz-equal-race-fairness.md
+# Modes (env QUARTZ_EQUAL_RACE): off | shadow (compute+log only) | on
+#   Per-miner target_bits served at /mining/work; submit validation is
+#   already per-job; the adopt path passes the served bits as the
+#   expected difficulty. The 30/h accepted-block cap stays the backstop.
+QUARTZ_EQUAL_RACE = os.environ.get('QUARTZ_EQUAL_RACE', 'shadow')
+CALIB_DELTA_FLOOR = -4    # never easier than default-4 (difficulty-dump guard)
+CALIB_DELTA_CEIL = 8      # never harder than default+8
+CALIB_MAX_STEP = 1        # damping: ±1 bit per served job (withholding guard)
+CALIB_HALFLIFE_S = 300.0  # measured-rate EMA halflife
+
+
+def _calib_state(chain):
+    st = getattr(chain, '_calib', None)
+    if st is None:
+        st = chain._calib = {}
+    return st
+
+
+def _calib_update_rate(chain, addr_key, job_bits, solve_s):
+    """Landed-solve rate measurement: a miner that solved a bits-b job in
+    t seconds ran at ≈ 2^b / t H/s. Time-weighted EMA per identity.
+    Self-reported hashrate is NEVER used for calibration."""
+    if solve_s <= 0.05:
+        solve_s = 0.05
+    rate = float(1 << max(1, min(32, int(job_bits)))) / solve_s
+    st = _calib_state(chain)
+    ent = st.get(addr_key)
+    if ent is None:
+        ent = st[addr_key] = {'rate': rate, 'solved': 0, 'ts': time.time(),
+                              'last_served': None}
+    else:
+        a = 0.5 ** ((time.time() - ent['ts']) / CALIB_HALFLIFE_S)
+        ent['rate'] = a * ent['rate'] + (1.0 - a) * rate
+        ent['ts'] = time.time()
+    ent['solved'] += 1
+    return ent
+
+
+def calib_target_bits(chain, miner_addr, default_bits):
+    """Per-miner target bits (equal-race). Returns (bits, info or None).
+    info is None while the miner has no landed-solve history — those
+    miners start at the aggregate default and converge in 2-3 jobs.
+    T_miner = BLOCK_INTERVAL_TARGET_S × N_active: each of N active miners
+    expects one win per N×30s, so the AGGREGATE block rate stays 30s."""
+    key = (miner_addr or '').encode()[:6].hex()
+    ent = _calib_state(chain).get(key)
+    if ent is None or ent['solved'] < 1:
+        return default_bits, None
+    n_act = max(2, chain._active_miner_count())
+    t_miner = TESTNET_BLOCK_TIME * n_act
+    want = int(round(math.log2(max(ent['rate'], 0.1) * t_miner)))
+    want = max(default_bits + CALIB_DELTA_FLOOR,
+               min(default_bits + CALIB_DELTA_CEIL, want))
+    last = ent.get('last_served')
+    if last is not None:
+        want = max(last - CALIB_MAX_STEP, min(last + CALIB_MAX_STEP, want))
+    ent['last_served'] = want
+    info = {'addr': key, 'rate_hps': round(ent['rate'], 1),
+            'want_bits': want, 'default_bits': default_bits,
+            'n_active': n_act, 'solved': ent['solved']}
+    return want, info
+
+
 def _load_node_registry():
     """Anonymous node-beacon registry for the public network graph.
     Self-reported {node_id, role, height}; node_id is a random per-node
@@ -2061,6 +2127,20 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     # get_expected_difficulty(height), whose gap-history
                     # computation diverges during stalls (11 vs 13).
                     _tpl_block.header.difficulty_target = self.chain.current_difficulty
+                    # Equal-race (2026-12-16): per-miner difficulty — fast
+                    # hardware gets proportionally harder puzzles so every
+                    # identity wins equally often (Kolka pattern). shadow
+                    # mode only logs; on mode serves calibrated bits. The
+                    # 30/h accepted-block cap stays the Sybil backstop.
+                    _eq_bits, _eq_info = calib_target_bits(
+                        self.chain, miner_addr, self.chain.current_difficulty)
+                    if _eq_info is not None:
+                        _log_adj({'source': 'equal-race',
+                                  'mode': QUARTZ_EQUAL_RACE,
+                                  'height': len(self.chain.blocks) - 1,
+                                  **_eq_info})
+                    if QUARTZ_EQUAL_RACE == 'on' and _eq_info is not None:
+                        _tpl_block.header.difficulty_target = _eq_bits
                     print(f"🔧 P1 tpl: chain.current_difficulty={self.chain.current_difficulty} header.difficulty={_tpl_block.header.difficulty_target} consensus.current_difficulty={self.chain.consensus.current_difficulty}")
                     # Attach pending messages as zero-fee data-carrier txs (same
                     # rule as mine_block). P1 adopt reconstructs the adopted block
@@ -2096,6 +2176,10 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                         _tpls = self.chain._p1_templates = {}
                     _tpls[_tpl_key] = {
                         'block': _tpl_block,
+                        # 2026-12-16 equal-race: the SERVED difficulty —
+                        # the adopt path validates against this, not the
+                        # chain default (per-miner difficulty support).
+                        'target_bits': _tpl_block.header.difficulty_target,
                         # 2026-12-13: keep the raw served bytes — the adopt
                         # path matches submissions by byte-slice compare
                         # (prev_hash + merkle) WITHOUT re-serializing every
@@ -2126,7 +2210,7 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                         _sj = self.chain._served_jobs = {}
                     _sj[_job_id] = {
                         'header_bytes': _hdr,
-                        'target_bits': self.chain.current_difficulty,
+                        'target_bits': _tpl_block.header.difficulty_target,
                         'served_at': time.time(),
                         'served_height': len(self.chain.blocks),
                     }
@@ -2146,7 +2230,7 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                         "job_id": _job_id,
                         "height": len(self.chain.blocks),
                         "header": _hdr.hex(),
-                        "target_bits": self.chain.current_difficulty,
+                        "target_bits": _tpl_block.header.difficulty_target,
                         "reward_qz": get_miner_reward(len(self.chain.blocks)) / 1e8,
                         "prev_hash": _tpl_block.header.prev_block_hash.hex()[:16],
                         # 2026-12-13 v090 groundwork: tip metadata so future
@@ -2930,7 +3014,13 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                         _block._p1_raw_header = header_bytes
                         _block._p1_nonce = int(nonce)
                         _bits_before = self.chain.consensus.current_difficulty
-                        _is_valid, _reject_reason = self.chain.consensus.accept_block(_block)
+                        # 2026-12-16 equal-race: validate against the SERVED
+                        # difficulty (per-miner calibration), not the chain
+                        # default. Templates served before this deploy lack
+                        # 'target_bits' → None → unchanged behavior.
+                        _is_valid, _reject_reason = self.chain.consensus.accept_block(
+                            _block,
+                            expected_difficulty=_tpl.get('target_bits'))
                         if not _is_valid:
                             print(f"❌ P1 adoption rejected: {_reject_reason}")
                             _vs = getattr(self.chain, '_verify_stats', None)
@@ -3008,6 +3098,24 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                                     _sh.update({'source': 'shadow', 'height': _new_h,
                                                 'real_bits': _bits_after})
                                     _log_adj(_sh)
+                            except Exception:
+                                pass
+                            # Equal-race rate measurement (2026-12-16): a
+                            # landed solve on a served job measures the
+                            # miner's TRUE rate (2^bits / solve-time) —
+                            # self-reported hashrate is never used.
+                            try:
+                                _eq_solve_t = time.time() - _tpl.get(
+                                    'served_at', time.time())
+                                _eq_addr = (_tpl.get('address')
+                                            or (miner_addr or ''))
+                                if _eq_addr:
+                                    _calib_update_rate(
+                                        self.chain,
+                                        _eq_addr.encode()[:6].hex(),
+                                        _tpl.get('target_bits',
+                                                 self.chain.current_difficulty),
+                                        _eq_solve_t)
                             except Exception:
                                 pass
                             # blocks_found counts ADOPTED wins only (2026-12-12): the
