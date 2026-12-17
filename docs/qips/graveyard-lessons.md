@@ -55,3 +55,14 @@ Meta-pattern Part I: **they died where a mechanism met the market and lost.** No
 | Reflexivity | Caps/bonds non-reflexive | Invariant ✓ |
 | Fork policy | Not yet written | **Gap** |
 | Lost-key UX | Wallet flow | Early — mainnet gate |
+
+## Part IV — The Zealot's Bargain: lessons about holders (added 2026-12-17 03:13)
+
+Z1. **HODL is the mechanism, not a meme** — the cap doesn't create scarcity; holder refusal-to-sell does. Conviction is the floor. Quartz: earned conviction welcome, never demanded.
+Z2. **Sacrifice is retroactively principled** — hindsight converts fanaticism into discipline; survivorship bias — the belief system is identical for winners and losers, the asset decides. Quartz: recruit on participation, not sacrifice.
+Z3. **The zealot can't exit** — identity fusion; selling is apostasy. Quartz: participation-based earning keeps identity and portfolio separable.
+Z4. **The zealots become the institutions they distrusted** — ETFs hoover the float their sacrifice concentrated. Meet the new boss. Quartz: expected; concentration priced by caps/bonds.
+Z5. **A hoarding cult starves a utility chain** — Bitcoin's zealotry is why it's never spent; fine for SoV, fatal for fee-funded utility. Quartz: machines must transact.
+Z6. **Earn today; don't sacrifice today** — Bitcoin: sacrifice for your future self. Quartz: earn by running tomorrow's infrastructure — if it appreciates, great; if not, the infrastructure still works.
+
+Part IV meta-pattern: **chain design determines which holder behaviors are rational.** Bitcoin's design makes sacrifice rational; Quartz's makes participation rational. Design the incentives; the culture follows — never the reverse.
