@@ -559,6 +559,19 @@ static void console_task(void *pvParameters) {
             }
         } else if (strcasecmp(line, "node") == 0) {
             ESP_LOGI(TAG, "Node endpoint: %s:%d", quartz_wifi_node_host(), quartz_wifi_node_port());
+        } else if (strcasecmp(line, "puf") == 0) {
+            /* v089.20: P1 parity with classic — serial PUF inspection + credential re-issue */
+            ESP_LOGI(TAG, "PUF state: %d — fingerprint: %s",
+                     (int)quartz_puf_get_state(), quartz_puf_get_fingerprint());
+        } else if (strcasecmp(line, "puf reenroll") == 0) {
+            ESP_LOGW(TAG, "PUF RE-ENROLL — re-issuing this chip's credential.");
+            if (quartz_puf_force_reenroll() == 0) {
+                ESP_LOGW(TAG, "Sketch erased — rebooting to enroll from this boot's SRAM pattern.");
+                vTaskDelay(pdMS_TO_TICKS(500));
+                esp_restart();
+            } else {
+                ESP_LOGE(TAG, "PUF re-enroll failed (NVS error).");
+            }
         } else if (strncasecmp(line, "relay", 5) == 0) {
             /* v079/v089.12: pay-to-trigger relay — one parser, two
              * transports (serial here, BLE char 0A0D) */
