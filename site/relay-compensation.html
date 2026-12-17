@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Relay Compensation — Live Demo — Quartz (QZ)</title>
+    <meta name="description" content="Live demo: Quartz pays LoRa mesh relayers for carrying other miners' finds — strangers' devices settling infrastructure-sharing payments on-chain, with no operator.">
+    <link rel="stylesheet" href="/css/quartz.css">
+    <style>
+        .demo-card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 24px; margin: 16px 0; }
+        .demo-card h3 { margin-bottom: 12px; }
+        table.payments { width: 100%; border-collapse: collapse; font-size: 14px; }
+        table.payments th, table.payments td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-family: monospace; }
+        table.payments th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
+        .badge { display: inline-block; background: rgba(0,212,170,0.12); color: #00d4aa; border-radius: 999px; padding: 3px 12px; font-size: 12px; font-weight: 600; }
+        .stat-row { display: flex; gap: 16px; flex-wrap: wrap; margin: 16px 0; }
+        .stat-box { flex: 1; min-width: 140px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+        .stat-box .v { font-size: 24px; font-weight: 700; color: var(--text); }
+        .stat-box .l { font-size: 12px; color: var(--muted); margin-top: 4px; }
+        .edge { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--border); font-family: monospace; font-size: 13px; flex-wrap: wrap; gap: 8px; }
+        .muted { color: var(--muted); }
+        .refresh-note { font-size: 12px; color: var(--muted); margin-top: 8px; }
+    </style>
+</head>
+<body>
+    <nav class="quartz-nav">
+      <div class="quartz-nav-inner">
+        <a href="/" class="quartz-nav-logo">🔮 Quartz</a>
+        <button class="quartz-nav-toggle" onclick="this.classList.toggle('open');this.parentElement.querySelector('.quartz-nav-links').classList.toggle('open')" aria-label="Menu"><span></span><span></span><span></span></button><div class="quartz-nav-links">
+          <a href="/hardware.html">Hardware</a>
+          <a href="/mining.html">Mining</a>
+          <a href="/tokenomics.html">Tokenomics</a>
+          <a href="/iot.html">IoT</a>
+          <a href="/relay-compensation.html" style="color:#00d4aa;font-weight:600">Relay Pay</a>
+          <a href="/metrics.html">Metrics</a>
+          <a href="/tenets.html" style="color:#00d4aa;font-weight:600">Tenets</a>
+          <a href="/lessons.html" style="color:#00d4aa;font-weight:600">Lessons</a>
+          <a href="/provenance.html" style="color:#00d4aa;font-weight:600">Provenance</a>
+          <a href="/security.html">Security</a>
+        </div>
+      </div>
+    </nav>
+
+    <main style="max-width: 900px; margin: 40px auto; padding: 0 20px;">
+        <span class="badge">LIVE TESTNET DEMO</span>
+        <h1>Relay Compensation</h1>
+        <p style="font-size: 17px; color: var(--muted);">
+            A LoRa mesh only works if strangers' relayers carry each other's traffic — but the
+            person who installs the relays pays for hardware and power while everyone benefits.
+            Quartz settles that debt <strong style="color:var(--text)">on-chain, machine-to-machine,
+            with no operator</strong>: when a relayed find lands a block, the relayer earns 10% of
+            the block reward (4.2 QZ) automatically.
+        </p>
+
+        <div class="stat-row">
+            <div class="stat-box"><div class="v" id="stat-edges">—</div><div class="l">active relay edges</div></div>
+            <div class="stat-box"><div class="v" id="stat-paid">—</div><div class="l">compensation payments</div></div>
+            <div class="stat-box"><div class="v" id="stat-qz">—</div><div class="l">QZ paid to relayers</div></div>
+            <div class="stat-box"><div class="v" id="stat-height">—</div><div class="l">chain height</div></div>
+        </div>
+
+        <div class="demo-card">
+            <h3>🔴 Live relay edges</h3>
+            <p class="muted" style="font-size: 14px;">Who carried whose work recently — observed by the seed node, exactly as an ESP-NOW mesh sees it.</p>
+            <div id="edges"><p class="muted">loading…</p></div>
+        </div>
+
+        <div class="demo-card">
+            <h3>💰 Compensation payments (on-chain)</h3>
+            <p class="muted" style="font-size: 14px;">Every payment below is a real Quartz transaction — verify any of them in the explorer.</p>
+            <table class="payments" id="paytable">
+                <thead><tr><th>Block</th><th>Relayer</th><th>Amount</th></tr></thead>
+                <tbody><tr><td colspan="3" class="muted">loading…</td></tr></tbody>
+            </table>
+        </div>
+
+        <div class="demo-card">
+            <h3>🚚 From fixed relays to moving devices: logistics</h3>
+            <p style="font-size: 15px; color: var(--muted);">
+                The same mechanism, generalized: a tracker <em>in motion</em>.
+                Proprietary freight trackers cost $100–300 per unit plus $15–50/month per
+                tracker — fine for pharma fleets, but that math kills the long tail of regional
+                truckers, freight forwarders, and agricultural hauls. A $5 ESP32 + LoRa board
+                with a battery does most of the job — <strong style="color:var(--text)">if it can
+                afford connectivity as it moves</strong>.
+            </p>
+            <p style="font-size: 15px; color: var(--muted);">
+                A Quartz tracker crossing the country passes through hundreds of dead zones.
+                Instead of a cell subscription in every country, it <strong style="color:var(--text)">buys
+                coverage from whoever's board is nearby</strong> — paying mesh relays micro-amounts
+                per check-in, exactly the compensation flow running live above. Coverage builds
+                itself from other people's boards, in the places incumbent networks never bother
+                to cover.
+            </p>
+            <p style="font-size: 15px; color: var(--muted); margin-bottom: 0;">
+                And at the handoffs — carrier to carrier, broker to customs — the same
+                payment-as-permission pattern applies: a payment that releases on signed
+                delivery confirmation is simultaneously the custody proof and the settlement.
+                No EDI, no 30–60 day factoring. The tracker pays its own way; the chain settles
+                the load.
+            </p>
+        </div>
+
+        <div class="reality-check" style="background: var(--card); border-left: 3px solid var(--accent); border-radius: 0 12px 12px 0; padding: 20px 24px; margin: 24px 0;">
+            <strong>Why this matters:</strong> this is the template for every "strangers share
+            infrastructure" use case — EV charger owners sharing charge, sensor owners selling
+            readings, logistics trackers paying mesh relays for coverage as they move. The chain
+            is only needed where <em>strangers</em> settle <em>machine-speed</em> value with
+            <em>no trusted middleman</em>. Everything else is a database.
+        </div>
+
+        <p class="refresh-note">Auto-refreshes every 60 s · compensator: <code>quartz-relay-compensator</code> · wallet: <code id="compwallet"></code></p>
+    </main>
+
+    <script>
+    const COMP = 'R7Fdhjq1UkDsKY3khuJabZ2MwqDZjaX1NP';
+    document.getElementById('compwallet').textContent = COMP.slice(0, 12) + '…';
+    async function j(url) { const r = await fetch(url); return r.json(); }
+    function short(a) { return (a || '').slice(0, 10) + '…'; }
+    async function refresh() {
+        try {
+            const info = await j('/api/v1/info');
+            document.getElementById('stat-height').textContent = info.height ?? '—';
+            const edges = await j('/api/v1/mesh/edges');
+            document.getElementById('stat-edges').textContent = edges.count ?? 0;
+            const el = document.getElementById('edges');
+            el.innerHTML = (edges.edges || []).slice(0, 8).map(e =>
+                `<div class="edge"><span>🔗 ${short(e.finder)} → ${short(e.relayer)}</span><span class="muted">${e.count} relays · ${e.last_ago_s}s ago</span></div>`
+            ).join('') || '<p class="muted">no active edges right now — the mesh is quiet</p>';
+            const addr = await j('/api/v1/address/' + COMP);
+            const pays = (addr.transactions || []).filter(t => t.direction === 'out');
+            document.getElementById('stat-paid').textContent = pays.length;
+            const total = pays.reduce((s, t) => s + Math.abs(t.amount_qz ?? t.amount ?? 0), 0);
+            document.getElementById('stat-qz').textContent = total.toFixed(1);
+            document.querySelector('#paytable tbody').innerHTML = pays.slice(0, 10).map(t =>
+                `<tr><td>${t.block}</td><td>${short(t.counterparty || t.to || '')}</td><td>+${Math.abs(t.amount_qz ?? t.amount ?? 0).toFixed(2)} QZ</td></tr>`
+            ).join('') || '<tr><td colspan="3" class="muted">no payments yet — waiting for relayed finds</td></tr>';
+        } catch (e) { /* keep last good render */ }
+    }
+    refresh(); setInterval(refresh, 60000);
+    </script>
+</body>
+</html>

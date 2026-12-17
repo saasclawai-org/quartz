@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lessons from the Graveyard — 20 rules from dead and stuck chains — Quartz (QZ)</title>
+    <meta name="description" content="20 design lessons from the crypto graveyard and stuck tier: why Grin, VeChain, IBM Food Trust, TradeLens died, why Cardano, Polygon and Litecoin are stuck — and how Quartz answers each one.">
+    <link rel="stylesheet" href="/css/quartz.css">
+    <style>
+        .lesson { background: var(--card); border: 1px solid var(--border); border-left: 4px solid #00d4aa; border-radius: 0 12px 12px 0; padding: 18px 24px; margin: 14px 0; }
+        .lesson h3 { margin-bottom: 6px; font-size: 16px; }
+        .lesson p { margin: 0; font-size: 14px; color: var(--muted); }
+        .lesson .receipt { display:block; font-size: 12px; margin-top: 6px; color: var(--accent); }
+        .part { margin-top: 40px; }
+        .meta { background: var(--card); border: 1px solid var(--accent); border-radius: 12px; padding: 20px 24px; margin: 24px 0; }
+        .muted { color: var(--muted); }
+    </style>
+</head>
+<body>
+    <nav class="quartz-nav">
+      <div class="quartz-nav-inner">
+        <a href="/" class="quartz-nav-logo">🔮 Quartz</a>
+        <button class="quartz-nav-toggle" onclick="this.classList.toggle('open');this.parentElement.querySelector('.quartz-nav-links').classList.toggle('open')" aria-label="Menu"><span></span><span></span><span></span></button><div class="quartz-nav-links">
+          <a href="/hardware.html">Hardware</a>
+          <a href="/mining.html">Mining</a>
+          <a href="/tokenomics.html">Tokenomics</a>
+          <a href="/iot.html">IoT</a>
+          <a href="/relay-compensation.html" style="color:#00d4aa;font-weight:600">Relay Pay</a>
+          <a href="/provenance.html" style="color:#00d4aa;font-weight:600">Provenance</a>
+          <a href="/lessons.html" style="color:#00d4aa;font-weight:600">Lessons</a>
+          <a href="/tenets.html" style="color:#00d4aa;font-weight:600">Tenets</a>
+          <a href="/security.html">Security</a>
+        </div>
+      </div>
+    </nav>
+
+    <main style="max-width: 900px; margin: 40px auto; padding: 0 20px;">
+        <h1>Lessons from the Graveyard</h1>
+        <p style="font-size: 17px; color: var(--muted);">
+            Twenty rules paid for by other people's dead and stuck chains — every one mapped to a
+            Quartz design decision, kept, changed, or still open. We'd rather name the graveyard
+            than pretend it doesn't exist.
+        </p>
+
+        <div class="part">
+            <h2>Part I — Why chains die</h2>
+            <p class="muted">Grin ($2.84M cap, 99.92% off ATH), VeChain, IBM Food Trust, TradeLens, Ambrosus, Wabi, Waltonchain, Modum, OriginTrail.</p>
+
+            <div class="lesson"><h3>1. Emission must never outrun demand</h3><p>Linear emission makes miners forced sellers forever, with no scarcity catalyst. Grin mints ~$984/day of sell pressure against a $2.84M cap.</p><span class="receipt">Quartz: 42M cap + halvings; tail-emission answered before mainnet, not discovered.</span></div>
+            <div class="lesson"><h3>2. Fair launch distributes coins, not users</h3><p>Grin did everything right and still died. Fairness is a starting condition, not a growth engine.</p><span class="receipt">Quartz: fair launch kept; use cases carry the demand story.</span></div>
+            <div class="lesson"><h3>3. Privacy-by-default closes the on-ramps</h3><p>Compliance-hostile design gets you delisted; delisting kills liquidity; liquidity loss kills users.</p><span class="receipt">Quartz: transparent ledger, deliberately.</span></div>
+            <div class="lesson"><h3>4. A consortium is the wrong customer</h3><p>Parties who trust each other enough to form a consortium trust each other enough to use Postgres. TradeLens had Maersk AND IBM — still shut down for lack of commercial viability.</p><span class="receipt">Quartz: bottom-up, adversarial parties, machine scale.</span></div>
+            <div class="lesson"><h3>5. Unbound devices make provenance worthless</h3><p>The oracle problem, unsolved in every dead project: sensors owned by the party with the incentive to lie, free identities, garbage in with excellent signatures.</p><span class="receipt">Quartz: device=node, bonded identities, multi-witness mesh. <a href="/provenance.html">Who bears the cost when the device lies?</a></span></div>
+            <div class="lesson"><h3>6. An all-powerful referee is a SPOF — declare it, don't hide it</h3><p>Every failure in our own testnet traced to one seed node. Cardano's d-parameter graduation is the honest model: declare the federated era, bound it, graduate on milestones.</p><span class="receipt">Quartz: commit-bits QIP-0001 is the graduation mechanism.</span></div>
+            <div class="lesson"><h3>7. Puzzle-hardness is not a moat</h3><p>Cuckoo Cycle promised ASIC-resistance; GPUs dominated within months. Memory-hardness buys time, not equality.</p><span class="receipt">Quartz: equalize with economics — caps + calibrated difficulty, not puzzle design.</span></div>
+            <div class="lesson"><h3>8. Tech in search of a user is a hobby</h3><p>"Be money" is the hardest job in crypto and requires network effects nobody earns by building first.</p><span class="receipt">Quartz: provenance sold when things go wrong — disputes, claims, audits. Insurance-shaped revenue.</span></div>
+            <div class="lesson"><h3>9. Governance without resources starves; a treasury makes you a money transmitter</h3><p>Grin's volunteer collective starved excellent tech. But a dev fund creates issuer posture under FinCEN/securities guidance.</p><span class="receipt">Quartz: 0% dev fund is policy — infrastructure earns via the same fee/relay mechanisms as everyone else.</span></div>
+            <div class="lesson"><h3>10. Ideological purity is how projects die feeling righteous</h3><p>Every grave-dweller chose purity over survival at exactly one decision point. The meta-lesson.</p><span class="receipt">Quartz: every purity decision gets a survival audit — survival wins conflicts.</span></div>
+            <div class="meta"><strong>The Part I meta-pattern:</strong> they died where a mechanism met the market and lost. Not one died from a hack, a 51%, or broken cryptography. The chain technology in the graveyard is mostly fine.</div>
+        </div>
+
+        <div class="part">
+            <h2>Part II — Why survivors get stuck</h2>
+            <p class="muted">Cardano, Polygon, Litecoin, Ethereum, Dogecoin — survival without breakout is the more likely outcome, and worth studying.</p>
+
+            <div class="lesson"><h3>11. Attach to existing gravity; don't mint a developer base</h3><p>Polygon never had the best technology — it had the best position, riding Ethereum's demand gravity. Its corporate partnerships were press releases, not usage.</p><span class="receipt">Quartz: our gravity is the Meshtastic/IoT/ESP32 communities.</span></div>
+            <div class="lesson"><h3>12. Ship on a published schedule; valuation follows milestones, not promises</h3><p>Cardano: research-first became a moat of inertia — but the d-parameter federated graduation is their genuinely proven export.</p><span class="receipt">Quartz: federated-era model adopted; steal the schedule discipline, not the pace.</span></div>
+            <div class="lesson"><h3>13. Own one niche brand and defend it with substance</h3><p>Litecoin: 14 years of brand inertia, shipped features nobody uses, payments narrative lost to stablecoins.</p><span class="receipt">Quartz: "the ESP32 coin" is defensible; feature-dumping is noise.</span></div>
+            <div class="lesson"><h3>14. Developer ergonomics is survival</h3><p>Ethereum is the survivor king because composability and developer experience compound. Every stuck chain under-invested here.</p><span class="receipt">Quartz: wallet UX, docs, APIs are survival features, not luxuries.</span></div>
+            <div class="lesson"><h3>15. No reflexive designs</h3><p>Terra/LUNA died by built-in death spiral: demand was bought by printing another asset. When confidence dipped, the mechanism guaranteed collapse.</p><span class="receipt">Quartz: caps + bonds are non-reflexive — kept as a hard invariant.</span></div>
+        </div>
+
+        <div class="part">
+            <h2>Part III — The "did we miss anything" pass</h2>
+
+            <div class="lesson"><h3>16. Lost keys are lost users</h3><p>Key-management UX kills more adoption than any consensus flaw — early estimates put lost/inaccessible coins at 20%+ of Bitcoin's supply.</p><span class="receipt">Quartz: the wallet flow (ESP Web Tools flash + register) is mainnet-gated UX, not an afterthought.</span></div>
+            <div class="lesson"><h3>17. Counterparty collapses are our marketing department</h3><p>Mt. Gox (850k BTC), FTX, Celsius — every custodian failure validates self-custody and "verify, don't trust an operator."</p><span class="receipt">Quartz: we're the verification infrastructure, not another custodian to fail.</span></div>
+            <div class="lesson"><h3>18. Schisms destroy value on both sides</h3><p>Bitcoin/Bitcoin Cash, Ethereum/Classic — fork wars split communities, hashpower, and mindshare; both children emerged smaller than the parent.</p><span class="receipt">Quartz: governance process must exist before the first existential disagreement — the QIP process + coordination board is that seed.</span></div>
+            <div class="lesson"><h3>19. Pre-decide the fork policy</h3><p>The DAO hack split Ethereum a decade ago and both sides still argue. Whether to intervene in a crisis must be decided calmly in advance, with criteria.</p><span class="receipt">Quartz: incident/fork policy written into the QIP process before mainnet — triggers, deciders, defaults.</span></div>
+            <div class="lesson"><h3>20. Security budgets are price-coupled — ours is less so, on purpose</h3><p>Bitcoin's hashrate follows its price down; any PoW chain's security tracks its token price. A crash cuts security at the worst moment.</p><span class="receipt">Quartz: security = distribution of economically-bound $5 devices doing useful work. A price crash shrinks income but doesn't stop the devices from being useful infrastructure. Structural advantage — documented.</span></div>
+
+            <div class="meta">
+                <strong>The two-tier meta-pattern:</strong> the graveyard died on <strong>economics</strong>; the stuck tier is stuck on <strong>distribution and gravity</strong>. None died or stuck from broken cryptography, hacks, or 51%s — the chain tech is the entry ticket, and economics and distribution are the game.
+            </div>
+        </div>
+
+        <div class="part">
+            <h2>Part IV — The Zealot's Bargain: lessons about holders</h2>
+            <p class="muted">The twenty rules above are about chains. This part is about the humans holding them — because holder behavior is itself a mechanism.</p>
+
+            <div class="lesson"><h3>Z1. HODL is the mechanism, not a meme</h3><p>The 21M cap doesn't create scarcity by itself — coins freely sold would never be scarce. What makes an asset a store of value is the behavior of a critical mass of holders who refuse to sell at any sane price. The zealot is the supply-side lock; conviction is the floor.</p><span class="receipt">Quartz: earned conviction is welcome — never mocked, but never demanded.</span></div>
+            <div class="lesson"><h3>Z2. Sacrifice is retroactively principled</h3><p>"Sacrifice everything today to pay your future self" looked like fanaticism in 2013 and discipline by 2021 — hindsight converts the two into the same story. Survivorship bias: the belief system is identical for winners and losers; the outcome is decided by the asset, not the faith.</p><span class="receipt">Quartz: don't recruit on sacrifice. Recruit on participation.</span></div>
+            <div class="lesson"><h3>Z3. The zealot can't exit</h3><p>Identity fusion: selling isn't a portfolio decision, it's apostasy. Community, self-image, and sunk cost all punish exit. The position becomes the person.</p><span class="receipt">Quartz: participation-based earning keeps identity and portfolio separable.</span></div>
+            <div class="lesson"><h3>Z4. The zealots become the institutions they distrusted</h3><p>The early holders' refusal to sell concentrated supply so hard that Wall Street built ETFs to hoover up the float — institutional capture, funded by the scarcity the zealots' own sacrifice created. Meet the new boss.</p><span class="receipt">Quartz: expected, not feared — concentration dynamics are priced by caps and bonds.</span></div>
+            <div class="lesson"><h3>Z5. A hoarding cult starves a utility chain</h3><p>Bitcoin's zealotry is precisely why it's never spent — fine for an SoV, fatal for a fee-funded utility network. A Quartz maxi cult that hoards and never settles would starve the fee market that funds security: the mirror image of Grin's emission spiral.</p><span class="receipt">Quartz: machines must transact. The design keeps income flowing from participation, not from faith.</span></div>
+            <div class="lesson"><h3>Z6. Earn today; don't sacrifice today</h3><p>Bitcoin asks people to sacrifice everything today to pay their future self — and only pays off if you bought early and held through everything. Quartz asks people to earn today by running tomorrow's infrastructure: the device pays you to participate, and holding is a choice, not a religion.</p><span class="receipt">Quartz: the lower-drama version of "pay your future self" — if it appreciates, great; if not, the infrastructure still works.</span></div>
+
+            <div class="meta">
+                <strong>The Part IV meta-pattern:</strong> chain design determines which *holder behaviors* are rational. Bitcoin's design makes sacrifice rational; Quartz's makes participation rational. Design the incentives, and the culture follows — never the reverse.
+            </div>
+        </div>
+
+        <p class="muted" style="font-size: 13px;">This page is maintained as a living curriculum — new lessons get added as the industry pays for them. Related: <a href="/provenance.html">Provenance</a> · <a href="/relay-compensation.html">Relay Compensation demo</a></p>
+    </main>
+</body>
+</html>

@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Provenance — Why Previous Attempts Failed — Quartz (QZ)</title>
+    <meta name="description" content="Blockchain supply-chain provenance has failed dozens of times: VeChain, IBM Food Trust, TradeLens. An honest post-mortem of the three wounds — and what Quartz does structurally differently.">
+    <link rel="stylesheet" href="/css/quartz.css">
+    <style>
+        .graveyard { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 24px; margin: 16px 0; }
+        .graveyard table { width: 100%; border-collapse: collapse; font-size: 14px; }
+        .graveyard th, .graveyard td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+        .graveyard th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
+        .dead { color: #ff6b6b; font-weight: 600; }
+        .wound { background: var(--card); border: 1px solid var(--border); border-left: 4px solid #ff6b6b; border-radius: 0 12px 12px 0; padding: 20px 24px; margin: 16px 0; }
+        .wound h3 { margin-bottom: 8px; }
+        .diff { background: var(--card); border: 1px solid var(--border); border-left: 4px solid #00d4aa; border-radius: 0 12px 12px 0; padding: 20px 24px; margin: 16px 0; }
+        .diff h3 { margin-bottom: 8px; }
+        .check { color: #00d4aa; font-weight: 700; }
+        .cross { color: #ff6b6b; font-weight: 700; }
+        .muted { color: var(--muted); }
+    </style>
+</head>
+<body>
+    <nav class="quartz-nav">
+      <div class="quartz-nav-inner">
+        <a href="/" class="quartz-nav-logo">🔮 Quartz</a>
+        <button class="quartz-nav-toggle" onclick="this.classList.toggle('open');this.parentElement.querySelector('.quartz-nav-links').classList.toggle('open')" aria-label="Menu"><span></span><span></span><span></span></button><div class="quartz-nav-links">
+          <a href="/hardware.html">Hardware</a>
+          <a href="/mining.html">Mining</a>
+          <a href="/tokenomics.html">Tokenomics</a>
+          <a href="/iot.html">IoT</a>
+          <a href="/relay-compensation.html" style="color:#00d4aa;font-weight:600">Relay Pay</a>
+          <a href="/provenance.html" style="color:#00d4aa;font-weight:600">Provenance</a>
+          <a href="/metrics.html">Metrics</a>
+          <a href="/tenets.html" style="color:#00d4aa;font-weight:600">Tenets</a>
+          <a href="/lessons.html" style="color:#00d4aa;font-weight:600">Lessons</a>
+          <a href="/security.html">Security</a>
+        </div>
+      </div>
+    </nav>
+
+    <main style="max-width: 900px; margin: 40px auto; padding: 0 20px;">
+        <span class="badge" style="display:inline-block;background:rgba(0,212,170,0.12);color:#00d4aa;border-radius:999px;padding:3px 12px;font-size:12px;font-weight:600;">THE HONEST PITCH</span>
+        <h1>Provenance, and why previous attempts died</h1>
+        <p style="font-size: 17px; color: var(--muted);">
+            "Blockchain supply-chain provenance" has been attempted dozens of times over a decade,
+            with hundreds of millions in funding, and shipped approximately nothing. We think most
+            of it failed for the <strong style="color:var(--text)">same three structural reasons</strong> —
+            and we'd rather name the graveyard than pretend it doesn't exist.
+        </p>
+
+        <h2 style="margin-top: 40px;">The core value, stated plainly</h2>
+        <p style="font-size: 16px;">
+            Quartz's primitive is not payments. It is <strong>verifiable machine attribution</strong>:
+            machine-generated statements from economically-bound identities that no party can rewrite
+            or repudiate — with post-quantum signatures so the proof survives the 20–30 year horizon
+            that industrial records, insurance claims, and custody disputes actually live on.
+        </p>
+        <p style="font-size: 16px; color: var(--muted);">
+            Chain of custody is the flagship application. Payments are the enforcement layer that
+            makes lying expensive. The value is realized <em>when things go wrong</em> — disputes,
+            claims, audits — which gives provenance an insurance-shaped revenue model, not a
+            crypto-shaped one.
+        </p>
+
+        <h2 style="margin-top: 40px;">The graveyard</h2>
+        <div class="graveyard">
+            <table>
+                <thead><tr><th>Project</th><th>Backers</th><th>Outcome</th></tr></thead>
+                <tbody>
+                    <tr><td>VeChain</td><td>Walmart China, BMW, H&M pilots</td><td class="dead">Pivoted away; narrative abandoned</td></tr>
+                    <tr><td>IBM Food Trust</td><td>IBM, Walmart, Carrefour</td><td class="dead">Wound down ~2023</td></tr>
+                    <tr><td>TradeLens</td><td>Maersk + IBM, real volume</td><td class="dead">Shut down 2022 — "lack of commercial viability"</td></tr>
+                    <tr><td>Ambrosus, Wabi, Waltonchain, Modum</td><td>ICO-funded</td><td class="dead">Dead or pivoted</td></tr>
+                    <tr><td>OriginTrail</td><td>Oracle startup program</td><td class="dead">Pivoted to AI/knowledge graphs</td></tr>
+                </tbody>
+            </table>
+            <p class="muted" style="font-size: 13px; margin-top: 12px;">Score at production scale: roughly 0-for-everyone. Any credible pitch has to start here.</p>
+        </div>
+
+        <h2 style="margin-top: 40px;">The three wounds — why they all died</h2>
+
+        <div class="wound">
+            <h3>1. The oracle problem, unsolved</h3>
+            <p class="muted" style="margin:0;">
+                In every one of these systems, the sensor was a <em>client</em> of a chain someone else
+                ran — owned, provisioned, and controlled by the party with the incentive to lie. The
+                chain recorded whatever it was fed, with perfect signatures, forever. Garbage in,
+                garbage with excellent cryptography.
+            </p>
+        </div>
+        <div class="wound">
+            <h3>2. No reason for the chain</h3>
+            <p class="muted" style="margin:0;">
+                These were consortiums: a few dozen known companies that already trusted each other
+                enough to join a club. If you trust each other enough to form a consortium, you trust
+                each other enough to run a shared database. The chain only matters when the parties
+                <em>don't</em> trust each other — consortiums are, by definition, groups of parties who do.
+            </p>
+        </div>
+        <div class="wound">
+            <h3>3. Top-down sales, no felt cost</h3>
+            <p class="muted" style="margin:0;">
+                Provenance was sold as enterprise compliance software: expensive pilots, long sales
+                cycles, a nice-to-have nobody at the shelf ever felt. Fair distribution of a network
+                is not demand for provenance. IBM had Walmart and still died.
+            </p>
+        </div>
+
+        <h2 style="margin-top: 40px;">What Quartz does differently</h2>
+
+        <div class="diff">
+            <h3><span class="check">✓</span> The device IS the network node</h3>
+            <p class="muted" style="margin:0;">
+                Every dead project had sensors feeding a chain someone else runs. In Quartz, the $5
+                sensor is a <strong>miner with its own identity</strong>, paid by the network for
+                participating. The witness and the settler are the same device. Nobody has shipped
+                that at this price point.
+            </p>
+        </div>
+        <div class="diff">
+            <h3><span class="check">✓</span> Identity has a cost</h3>
+            <p class="muted" style="margin:0;">
+                Free identities mean liars rotate freely — which is exactly why the oracle problem
+                killed the graveyard. Quartz bonds identities economically: a lying device loses
+                something real. This is the actual answer to the oracle problem, and it is structural,
+                not aspirational.
+            </p>
+        </div>
+        <div class="diff">
+            <h3><span class="check">✓</span> Post-quantum signatures</h3>
+            <p class="muted" style="margin:0;">
+                Provenance records must outlive the cryptography that made them. Every grave-dweller
+                used ECDSA — harvest-now, decrypt-later breaks their archives within the record's
+                useful life. Quartz uses WOTS+ hash-based signatures chosen for a 20–30 year horizon.
+            </p>
+        </div>
+        <div class="diff">
+            <h3><span class="check">✓</span> The network builds its own coverage</h3>
+            <p class="muted" style="margin:0;">
+                Dead projects required an enterprise to pre-deploy infrastructure. Quartz relayers are
+                paid to carry each other's traffic (<a href="/relay-compensation.html">live demo</a>),
+                so connectivity grows bottom-up in exactly the places incumbent networks never cover —
+                and a moving tracker buys coverage from whichever board is nearby.
+            </p>
+        </div>
+        <div class="diff">
+            <h3><span class="cross">✗</span> What we don't have</h3>
+            <p class="muted" style="margin:0;">
+                A named customer with a named pain. IBM had Walmart and died anyway — architectural
+                differences don't create demand. Our honest bet: the unserved buyer is the opposite
+                shape of the graveyard's consortiums — <strong>parties who explicitly don't trust each
+                other, at machine scale, with cheap devices</strong>. Small carriers disputing damage.
+                Cross-border handoffs. Insurers pricing risk on evidence they can verify. Bottom-up,
+                device-side, sold when things go wrong. This bet is unproven, and we'd rather say so.
+            </p>
+        </div>
+
+        <h2 style="margin-top: 40px;">The test</h2>
+        <p style="font-size: 16px; color: var(--muted);">
+            A provenance record is only as strong as the economics behind the identity that signed it.
+            Watch this network's live behavior — <a href="/relay-compensation.html">relay compensation</a>,
+            bonded identities, per-device attribution — and ask the graveyard question of any
+            provenance pitch you hear, including ours: <em>who bears the cost when the device lies?</em>
+            If the answer is "nobody," it's a database with a marketing budget.
+        </p>
+    </main>
+</body>
+</html>

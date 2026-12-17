@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tenets — Quartz (QZ)</title>
+    <meta name="description" content="Quartz's tenets: the six shared Bitcoin principles (censorship resistance, self-custody, fixed supply, verify-don't-trust, permissionless, open source) — plus our explicit priority ordering, utility-first, and a fork policy written before the first crisis.">
+    <link rel="stylesheet" href="/css/quartz.css">
+    <style>
+        .tenet { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 24px; margin: 12px 0; }
+        .tenet h3 { font-size: 16px; margin-bottom: 6px; }
+        .tenet p { margin: 0; font-size: 14px; color: var(--muted); }
+        .split { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px 24px; margin: 16px 0; }
+        .order { background: var(--card); border: 1px solid var(--accent); border-radius: 12px; padding: 20px 24px; margin: 16px 0; }
+        .muted { color: var(--muted); }
+    </style>
+</head>
+<body>
+    <nav class="quartz-nav">
+      <div class="quartz-nav-inner">
+        <a href="/" class="quartz-nav-logo">🔮 Quartz</a>
+        <button class="quartz-nav-toggle" onclick="this.classList.toggle('open');this.parentElement.querySelector('.quartz-nav-links').classList.toggle('open')" aria-label="Menu"><span></span><span></span><span></span></button><div class="quartz-nav-links">
+          <a href="/hardware.html">Hardware</a>
+          <a href="/mining.html">Mining</a>
+          <a href="/tokenomics.html">Tokenomics</a>
+          <a href="/iot.html">IoT</a>
+          <a href="/relay-compensation.html" style="color:#00d4aa;font-weight:600">Relay Pay</a>
+          <a href="/provenance.html" style="color:#00d4aa;font-weight:600">Provenance</a>
+          <a href="/lessons.html" style="color:#00d4aa;font-weight:600">Lessons</a>
+          <a href="/tenets.html" style="color:#00d4aa;font-weight:600">Tenets</a>
+        </div>
+      </div>
+    </nav>
+
+    <main style="max-width: 900px; margin: 40px auto; padding: 0 20px;">
+        <h1>Tenets</h1>
+        <p style="font-size: 17px; color: var(--muted);">
+            The Bitcoin evangelists Andreas Antonopoulos and Roger Ver agree on six core tenets —
+            and split on the priority ordering of one tradeoff, producing a decade of schism.
+            Quartz adopts the six, states our ordering explicitly, and writes the fork policy
+            <em>before</em> the first crisis — the governance process neither side of the blocksize
+            war had.
+        </p>
+
+        <h2 style="margin-top: 36px;">The six shared tenets</h2>
+        <div class="tenet"><h3>1. Censorship resistance</h3><p>No third party can block or reverse your transaction. The reason the network exists.</p></div>
+        <div class="tenet"><h3>2. Self-custody</h3><p>Not your keys, not your coins. On Quartz: keys burned into hardware you physically own.</p></div>
+        <div class="tenet"><h3>3. Fixed supply</h3><p>42M, halvings, no discretionary issuance, no committee can change it. The cap makes the scarcity promise legible.</p></div>
+        <div class="tenet"><h3>4. Verify, don't trust</h3><p>Run your own node; every block independently verifiable from chain data.</p></div>
+        <div class="tenet"><h3>5. Permissionless participation</h3><p>Nobody asks permission to mine, transact, or build. Registration is self-service.</p></div>
+        <div class="tenet"><h3>6. Open source, no single entity</h3><p>The protocol belongs to nobody, which is why it can't be captured.</p></div>
+
+        <h2 style="margin-top: 36px;">Where we state our ordering (the schism avoided)</h2>
+        <div class="split">
+            <p style="margin:0 0 12px;"><strong style="color:var(--text)">The blocksize war was a priority dispute without a governance process.</strong> Antonopoulos's camp ranked decentralization above throughput and kept BTC; Roger Ver's camp ranked the whitepaper's "peer-to-peer electronic cash" above all and went to Bitcoin Cash. Both sides still argue a decade later. Both children emerged smaller than the parent.</p>
+            <p style="margin:0;"><strong style="color:var(--text)">Quartz's explicit ordering:</strong></p>
+            <ol style="color: var(--muted); font-size: 15px; margin: 12px 0 0;">
+                <li><strong>Utility first</strong> (Ver's position): the product is machine-to-machine settlement and verifiable provenance — cheap, fast, useful. We chose the lane Bitcoin abandoned.</li>
+                <li><strong>Security through distribution, not hashrate</strong> (Antonopoulos's instinct): $5 economically-bound devices doing useful work — security that doesn't crash with the token price.</li>
+                <li><strong>Everything else yields to survival</strong> — every purity decision gets a survival audit.</li>
+            </ol>
+        </div>
+
+        <h2 style="margin-top: 36px;">The fork policy, written before the first crisis</h2>
+        <div class="order">
+            <p style="margin:0 0 10px; color:var(--muted); font-size: 15px;">The DAO hack split Ethereum ten years ago and both sides still argue. We pre-commit:</p>
+            <ol style="color: var(--muted); font-size: 15px; margin: 0;">
+                <li><strong>Bug fixes ship as forks without social war</strong> — a consensus defect is fixed by the QIP process, not by community combat.</li>
+                <li><strong>State intervention (rolling back transactions) requires all of:</strong> a proven theft/defect affecting the chain's core function, a QIP passed by supermajority of active operators, and a written post-mortem. Default: <strong>never roll back — the chain is immutable by default.</strong></li>
+                <li><strong>Schism is the failure mode, not the remedy</strong> — if a disagreement can't be resolved by process, the roadmap pauses rather than the chain splits.</li>
+                <li><strong>This policy can only be amended by the same supermajority process</strong> — including this sentence.</li>
+            </ol>
+        </div>
+
+        <p class="muted" style="font-size: 13px;">Sources of the six tenets: Antonopoulos, <em>The Internet of Money</em>; the Satoshi whitepaper; Roger Ver's utility-first critique. Related: <a href="/lessons.html">Lessons</a> · <a href="/provenance.html">Provenance</a></p>
+    </main>
+</body>
+</html>
