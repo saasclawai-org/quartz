@@ -69,6 +69,11 @@ qz_wifi_state_t g_wifi_state = QZ_WIFI_UNPROVISIONED;
 
 /* v089.21: last STA disconnect reason for 'wifi status' diagnostics */
 static int s_last_disconnect_reason = -1;
+/* v089.25: the driver refuses scans while the STA is connecting — exactly
+ * the state a failing board is usually in. 'meshscan' sets the hold flag,
+ * the retry loop stands down until the scan is done. */
+static volatile bool s_scan_hold = false;
+static volatile bool s_sta_idle  = false;
 qz_mining_state_t g_mining_state = QZ_MINING_IDLE;
 
 static char s_ip_str[16] = {0};
@@ -295,6 +300,10 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
             break;
         case WIFI_EVENT_STA_DISCONNECTED: {
             wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
+            if (s_scan_hold) {          /* v089.25: forced idle for meshscan */
+                s_sta_idle = true;
+                break;
+            }
             s_last_disconnect_reason = d->reason;   /* v089.21 'wifi status' */
             s_consec_fails++;                        /* v089.24 smart re-advertise */
             ESP_LOGW(TAG, "Disconnected (reason %d — %s), retrying...",
@@ -310,6 +319,10 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
             s_got_ip = false;
             g_wifi_state = QZ_WIFI_CONNECTING;
             vTaskDelay(pdMS_TO_TICKS(1000));
+            if (s_scan_hold) {          /* v089.25: hold set mid-delay */
+                s_sta_idle = true;
+                break;
+            }
             esp_wifi_connect();
             break;
         }
@@ -586,12 +599,29 @@ static uint8_t discover_portal_channel(void) {
 }
 
 /* Runtime scan for the console ('meshscan'). Works in any mode but
- * briefly pauses the radio (~2-3s). */
+ * briefly pauses the radio (~2-3s). v089.25: if the STA retry loop is
+ * mid-connect, stand it down first — the driver rejects scans while
+ * connecting ("STA is connecting, scan are not allowed"). */
 void quartz_wifi_scan_dump(void) {
+    bool was_connecting = (g_wifi_state == QZ_WIFI_CONNECTING);
+    if (was_connecting) {
+        ESP_LOGW(TAG, "STA mid-connect — standing down retries for scan…");
+        s_sta_idle = false;
+        s_scan_hold = true;
+        vTaskDelay(pdMS_TO_TICKS(1300)); /* > 1s retry delay: drains in-flight retries */
+        esp_wifi_disconnect();           /* force idle if a connect attempt is live */
+        int waits = 0;
+        while (!s_sta_idle && waits++ < 30)
+            vTaskDelay(pdMS_TO_TICKS(100));
+    }
     wifi_scan_config_t sc = { .show_hidden = false };
     esp_err_t err = esp_wifi_scan_start(&sc, true);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Scan failed: %s", esp_err_to_name(err));
+        if (was_connecting) {
+            s_scan_hold = false;
+            esp_wifi_connect();
+        }
         return;
     }
     static wifi_ap_record_t recs[15];
@@ -603,6 +633,11 @@ void quartz_wifi_scan_dump(void) {
                  i + 1, recs[i].primary, recs[i].rssi,
                  (const char *)recs[i].ssid);
     ESP_LOGI(TAG, "Lock: meshch <1-13> | auto: meshch 0 (reboots)");
+    if (was_connecting) {
+        s_scan_hold = false;
+        ESP_LOGI(TAG, "Scan done — resuming WiFi retries");
+        esp_wifi_connect();
+    }
 }
 
 static void start_captive_portal(void) {
