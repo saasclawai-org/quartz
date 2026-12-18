@@ -13,6 +13,8 @@
 
 #include "quartz_wifi.h"
 #include "quartz.h"
+#include "quartz_ble.h"     /* v089.24: smart re-advertise on repeated WiFi failure */
+#include "quartz_wallet.h" /* v089.24: confirmed-wallet gate for auto-advertise */
 #include "quartz_ota.h"   /* v090: work-poll hooks feed the OTA scheduler */
 #include <string.h>
 #include <stdio.h>
@@ -259,6 +261,30 @@ static void clear_node_spec(void) {
  * Event handler
  * ============================================================ */
 
+/* v089.24: smart re-advertising — when WiFi keeps failing on a confirmed
+ * board, open a BLE pair window so the app can fix credentials WITHOUT
+ * serial access. The Dec 18 incident: one wrong password = an hour of
+ * serial archaeology because the board went silent. */
+static int s_consec_fails = 0;
+static bool s_auto_adv_spawned = false;
+
+int quartz_wifi_consecutive_failures(void) {
+    return s_consec_fails;
+}
+
+static void wifi_fail_ble_task(void *arg) {
+    if (!quartz_wallet_is_backup_confirmed()) vTaskDelete(NULL);
+    if (!quartz_ble_is_active()) {
+        quartz_wifi_set_coex_power();
+        quartz_ble_set_address(quartz_wallet_get_address());
+        quartz_ble_init();
+    }
+    quartz_ble_pair_window_start(300);
+    ESP_LOGW(TAG, "📡 WiFi failing repeatedly — BLE pair window OPEN (5 min). "
+                  "Fix credentials in the app or serial 'wifi <ssid> <pass>'");
+    vTaskDelete(NULL);
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t base,
                                 int32_t id, void *data) {
     if (base == WIFI_EVENT) {
@@ -270,8 +296,17 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
         case WIFI_EVENT_STA_DISCONNECTED: {
             wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
             s_last_disconnect_reason = d->reason;   /* v089.21 'wifi status' */
+            s_consec_fails++;                        /* v089.24 smart re-advertise */
             ESP_LOGW(TAG, "Disconnected (reason %d — %s), retrying...",
                      d->reason, quartz_wifi_reason_str(d->reason));
+            /* v089.24: 5 straight failures on a confirmed board → the board
+             * advertises itself for provisioning. Phone-first recovery. */
+            if (s_consec_fails == 5 && !s_auto_adv_spawned) {
+                s_auto_adv_spawned = true;
+                if (xTaskCreate(wifi_fail_ble_task, "qz_wifi_ble_adv",
+                                4096, NULL, 3, NULL) != pdPASS)
+                    s_auto_adv_spawned = false;
+            }
             s_got_ip = false;
             g_wifi_state = QZ_WIFI_CONNECTING;
             vTaskDelay(pdMS_TO_TICKS(1000));
@@ -291,6 +326,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
         ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
         snprintf(s_ip_str, sizeof(s_ip_str), IPSTR, IP2STR(&e->ip_info.ip));
         s_got_ip = true;
+        s_consec_fails = 0;                       /* v089.24 */
+        s_auto_adv_spawned = false;
         g_wifi_state = QZ_WIFI_CONNECTED;
         ESP_LOGI(TAG, "✅ WiFi connected! IP: %s", s_ip_str);
     }

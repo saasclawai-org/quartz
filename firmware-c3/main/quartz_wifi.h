@@ -73,6 +73,7 @@ void quartz_wifi_set_full_power(void);
 void quartz_wifi_set_coex_power(void);   /* v083: MIN_MODEM — BLE pair window */
 void quartz_wifi_set_credentials(const char *ssid, const char *pass);  /* v089.9: BLE provisioning */
 bool quartz_wifi_has_creds(void);        /* v089.10: setup-incomplete gate for BLE */
+int  quartz_wifi_consecutive_failures(void); /* v089.24: WiFi fail streak (BLE status JSON) */
 
 /* v089.21 — WiFi UX: serial provisioning + plain-English diagnostics.
  * Norman's Dec 18 recovery saga: one typo'd password cost an hour because

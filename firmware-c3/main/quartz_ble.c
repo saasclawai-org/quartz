@@ -140,6 +140,19 @@ static uint8_t s_relay_cmd_uuid128[16] = {
     0x00, 0x10, 0x00, 0x00, 0x0D, 0x0A, 0x00, 0x00
 };
 
+/* WiFi status char UUID: 00000A0E-... (v089.24: plain-English WiFi state
+ * for the app — same content as serial 'wifi status', JSON)
+ * UUID: 00000A0E-8C2C-4C6B-8F3B-FB349B5F8000
+ */
+static uint8_t s_wifi_status_uuid128[16] = {
+    0xFB, 0x34, 0x9B, 0x5F, 0x80, 0x00, 0x00, 0x80,
+    0x00, 0x10, 0x00, 0x00, 0x0E, 0x0A, 0x00, 0x00
+};
+
+/* v089.24: WiFi status JSON — rebuilt on every read (relay-status pattern) */
+static char s_wifi_status_json[256] = "{\"v\":1}";
+static uint16_t s_wifi_status_handle = 0;
+
 /* v086: BLE payloads must fit 31 bytes. The old scan-rsp (name 14 +
  * UUID 18 + conn-int 6 = 38 B) NEVER fit — config_adv_data failed, the
  * completion event never fired, and advertising never started on ANY
@@ -213,6 +226,8 @@ enum {
     QUARTZ_IDX_RELAY_STATUS_VAL,
     QUARTZ_IDX_RELAY_CMD_CHAR,
     QUARTZ_IDX_RELAY_CMD_VAL,
+    QUARTZ_IDX_WIFI_STATUS_CHAR,
+    QUARTZ_IDX_WIFI_STATUS_VAL,
     QUARTZ_IDX_NB,
 };
 
@@ -391,6 +406,18 @@ static esp_gatts_attr_db_t s_attr_db[QUARTZ_IDX_NB] = {
         {ESP_UUID_LEN_128, s_relay_cmd_uuid128, ESP_GATT_PERM_WRITE_ENCRYPTED,
          96, 0, NULL}
     },
+    /* v089.24: WiFi status — JSON snapshot, refreshed on read. Lets the
+     * app show "Wrong password" instead of silence after provisioning. */
+    [QUARTZ_IDX_WIFI_STATUS_CHAR] = {
+        {ESP_GATT_AUTO_RSP},
+        {ESP_UUID_LEN_16, (uint8_t*)&s_char_decl_uuid16, ESP_GATT_PERM_READ,
+         sizeof(uint8_t), sizeof(uint8_t), (uint8_t*)&s_props_read}
+    },
+    [QUARTZ_IDX_WIFI_STATUS_VAL] = {
+        {ESP_GATT_AUTO_RSP},
+        {ESP_UUID_LEN_128, s_wifi_status_uuid128, ESP_GATT_PERM_READ,
+         sizeof(s_wifi_status_json), sizeof(s_wifi_status_json), (uint8_t*)s_wifi_status_json}
+    },
 };
 
 static bool s_advertising = false;         /* v087: ADV_START_COMPLETE seen */
@@ -400,6 +427,35 @@ static bool s_adv_allowed = false;        /* v089.8: wallet ready → allowed to
                                           * window read zero words and the app dead-ended
                                           * on a false "already backed up". The radio stays
                                           * on for RNG — it just doesn't advertise yet. */
+
+/* v089.24: build the WiFi status JSON served over BLE (0A0E) — the same
+ * plain-English picture as serial 'wifi status', so the app can show
+ * "Wrong password" instead of silence after provisioning. Bond count
+ * included so the app can detect stale-pairing mismatches after a
+ * reflash (Dec 18 incident). */
+static void quartz_ble_build_wifi_status_json(char *out, size_t n) {
+    char ssid[33] = {0};
+    bool have_ssid = quartz_wifi_get_stored_ssid(ssid, sizeof(ssid));
+    int lr = quartz_wifi_last_disconnect_reason();
+    int bonded = esp_ble_get_bond_device_num();   /* v089.24: no-arg API */
+    const char *state = "IDLE";
+    if (quartz_wifi_is_connected()) state = "CONNECTED";
+    else if (g_wifi_state == QZ_WIFI_PORTAL_ACTIVE) state = "PORTAL_ACTIVE";
+    else if (g_wifi_state == QZ_WIFI_CONNECTING) state = "CONNECTING";
+    else if (g_wifi_state == QZ_WIFI_UNPROVISIONED) state = "NOT_SET_UP";
+    snprintf(out, n,
+             "{\"v\":1,\"wifi\":\"%s\",\"connected\":%s,\"ssid\":\"%s\","
+             "\"last_reason\":%d,\"reason\":\"%s\",\"consec_fails\":%d,"
+             "\"bonded\":%d,\"node\":\"%s:%d\"}",
+             state,
+             quartz_wifi_is_connected() ? "true" : "false",
+             have_ssid ? ssid : "",
+             lr,
+             lr >= 0 ? quartz_wifi_reason_str(lr) : "none",
+             quartz_wifi_consecutive_failures(),
+             bonded,
+             quartz_wifi_node_host(), quartz_wifi_node_port());
+}
 
 static void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
     switch (event) {
@@ -475,6 +531,7 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
             s_reboot_handle = param->add_attr_tab.handles[QUARTZ_IDX_REBOOT_VAL];
             s_relay_status_handle = param->add_attr_tab.handles[QUARTZ_IDX_RELAY_STATUS_VAL];
             s_relay_cmd_handle = param->add_attr_tab.handles[QUARTZ_IDX_RELAY_CMD_VAL];
+            s_wifi_status_handle = param->add_attr_tab.handles[QUARTZ_IDX_WIFI_STATUS_VAL];
             esp_err_t svc_err = esp_ble_gatts_start_service(param->add_attr_tab.handles[QUARTZ_IDX_SVC]);
             if (svc_err != ESP_OK) {
                 ESP_LOGE(TAG, "start_service FAILED: %s", esp_err_to_name(svc_err));
@@ -542,6 +599,15 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
             quartz_pay_build_relay_json(s_relay_json, sizeof(s_relay_json));
             esp_ble_gatts_set_attr_value(s_relay_status_handle,
                 (uint16_t) strlen(s_relay_json), (uint8_t*) s_relay_json);
+        }
+        /* v089.24: WiFi status JSON snapshot (0A0E) — plain-English state
+         * for the app: state, SSID, last disconnect reason, bond count. */
+        if (param->read.handle == s_wifi_status_handle) {
+            quartz_ble_build_wifi_status_json(s_wifi_status_json,
+                                              sizeof(s_wifi_status_json));
+            esp_ble_gatts_set_attr_value(s_wifi_status_handle,
+                (uint16_t) strlen(s_wifi_status_json),
+                (uint8_t*) s_wifi_status_json);
         }
         break;
 
