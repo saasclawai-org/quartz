@@ -2190,7 +2190,6 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                                   **_eq_info})
                     if QUARTZ_EQUAL_RACE == 'on' and _eq_info is not None:
                         _tpl_block.header.difficulty_target = _eq_bits
-                    print(f"🔧 P1 tpl: chain.current_difficulty={self.chain.current_difficulty} header.difficulty={_tpl_block.header.difficulty_target} consensus.current_difficulty={self.chain.consensus.current_difficulty}")
                     # Attach pending messages as zero-fee data-carrier txs (same
                     # rule as mine_block). P1 adopt reconstructs the adopted block
                     # from this cached template, so carriers must be merkle-bound

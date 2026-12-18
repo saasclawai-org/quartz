@@ -33,6 +33,15 @@ from .crystal_hash import (crystal_hash_verify, crystal_hash_firmware,
 # serialized with its nonce field zeroed + the nonce appended as 8 LE bytes —
 # exactly what the ESP32 boards hash). Set by testnet.py at startup.
 P1_POW_MODE = 'legacy'
+"""
+Kolka equal-race calibration bounds (2026-12-16, Norman-approved) — mirrored
+from testnet.py's CALIB_DELTA_FLOOR/CEIL. Sync/replay/fork paths have no access
+to the seed's live served-bits state, so they accept claimed difficulty within
+these bounds of the chain-derived default; the seed's submit path enforces the
+EXACT served bits via expected_difficulty_override (testnet.py:3093).
+"""
+KOLKA_FLOOR = -4
+KOLKA_CEIL = 8
 from .crypto import validate_address, public_key_to_address, verify_signature
 from .quantum_crypto import (
     MERKLE_AUTH_SIZE,
@@ -633,6 +642,7 @@ def validate_block(block: Block, height: int, prev_block: Optional[Block],
                   expected_difficulty: int,
                   skip_tx_validation: bool = False,
                   ots_used: Optional[Dict[str, int]] = None,
+                  difficulty_bounds: Optional[Tuple[int, int]] = None,
                   ) -> Tuple[bool, str, int]:
     """
     Validate a block against consensus rules.
@@ -738,8 +748,20 @@ def validate_block(block: Block, height: int, prev_block: Optional[Block],
         if block.header.prev_block_hash != prev_block.header.hash:
             return (False, "prev_hash does not match tip", 0)
 
-    # 4. Difficulty must match expected
-    if block.header.difficulty_target != expected_difficulty:
+    # 4. Difficulty must match expected — exactly when the caller knows the
+    # served bits (seed submit path, via expected_difficulty_override), or
+    # within the Kolka calibration bounds on sync/replay paths where per-miner
+    # served bits are seed-live state and not chain data (2026-12-18: enables
+    # equal-race calibrated blocks to cross-validate).
+    if difficulty_bounds is not None:
+        _lo, _hi = difficulty_bounds
+        if not (expected_difficulty + _lo <= block.header.difficulty_target
+                <= expected_difficulty + _hi):
+            return (False,
+                    f"difficulty mismatch: {block.header.difficulty_target} "
+                    f"outside [{expected_difficulty + _lo}, {expected_difficulty + _hi}]",
+                    0)
+    elif block.header.difficulty_target != expected_difficulty:
         return (False,
                 f"difficulty mismatch: {block.header.difficulty_target} != {expected_difficulty}",
                 0)
@@ -1130,6 +1152,8 @@ class ConsensusEngine:
             current_difficulty=self.current_difficulty,
             expected_difficulty=expected_diff,
             ots_used=ots_seed,
+            difficulty_bounds=(None if expected_difficulty_override is not None
+                               else (KOLKA_FLOOR, KOLKA_CEIL)),
         )
 
     def accept_block(self, block: Block,
