@@ -624,13 +624,20 @@ class Block:
         return self.header
 
     @classmethod
-    def create_genesis(cls) -> 'Block':
-        """Create the Quartz genesis block."""
+    def create_genesis(cls, timestamp=None, difficulty_target=None) -> 'Block':
+        """Create the Quartz genesis block.
+
+        VD-3 (2026-12-18): callers that care about determinism (network
+        genesis) pass the PINNED timestamp + difficulty from
+        quartz/params.py — two fresh boots then produce byte-identical
+        genesis headers. Default args preserve the old wall-clock
+        behavior for ad-hoc/test usage only.
+        """
         header = BlockHeader(
             version=1,
             prev_block_hash=b'\x00' * 32,
-            timestamp=int(time.time()),
-            difficulty_target=DIFFICULTY_BITS,
+            timestamp=int(time.time()) if timestamp is None else int(timestamp),
+            difficulty_target=DIFFICULTY_BITS if difficulty_target is None else int(difficulty_target),
             nonce=0,
         )
         return cls(header=header)

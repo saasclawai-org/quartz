@@ -136,11 +136,38 @@ from quartz.sqlite_store import (
     SQLiteChainStore, LazyBlockList, tx_from_disk_dict,
 )
 
-# Override difficulty for fast testnet blocks (real network uses 20)
-import quartz.blockchain as _bc
-_bc.DIFFICULTY_BITS = 12
-TESTNET_DIFFICULTY = 16
-TESTNET_BLOCK_TIME = 30  # 30 second blocks for fast testing
+# VD-3 (2026-12-18): the testnet profile is REGISTERED in quartz/params.py —
+# profile-carried constants (fast PoW) are applied FROM the registry by
+# apply_profile() below, not patched ad-hoc. verify_pinned() refuses to
+# boot if any runtime constant drifts from the registry. Env may select a
+# profile (QUARTZ_NETWORK) but never override a pinned value;
+# consensus-affecting env vars surface as explicit divergences (printed +
+# served at /api/v1/params) instead of being silent.
+from quartz.params import (
+    active_network, apply_profile, check_env_divergences,
+    effective_params, params_hash, verify_pinned,
+)
+
+NETWORK = active_network()
+ENV_DIVERGENCES = check_env_divergences(NETWORK)
+try:
+    PARAMS_HASH = verify_pinned(NETWORK)
+except RuntimeError as _e:
+    raise SystemExit(f"❌ {_e}")
+TESTNET_DIFFICULTY = 16                    # boot bits — pinned genesis target
+TESTNET_BLOCK_TIME = 30                    # 30s testnet blocks — pinned profile
+for _d in ENV_DIVERGENCES:
+    print(f"⚠️ VD-3 consensus divergence: {_d['var']}={_d['value']} — {_d['impact']}",
+          flush=True)
+print(f"📌 VD-3 pinned params OK — network={NETWORK} hash={PARAMS_HASH[:16]}…",
+      flush=True)
+_GENESIS_SPEC = effective_params(NETWORK)['genesis']
+GENESIS_TIMESTAMP = _GENESIS_SPEC['timestamp']
+GENESIS_DIFFICULTY = _GENESIS_SPEC['difficulty_target']
+assert TESTNET_DIFFICULTY == GENESIS_DIFFICULTY, (
+    "VD-3: boot difficulty must equal the pinned genesis target")
+assert TESTNET_BLOCK_TIME == effective_params(NETWORK)['block_time'], (
+    "VD-3: TESTNET_BLOCK_TIME must equal the pinned profile block_time")
 
 
 def freeze_guard_next_bits(current_bits: int, tip_timestamp: int, now: float,
@@ -653,8 +680,12 @@ class QuartzChain:
         """Mine the genesis block."""
         print("⛏️  Mining genesis block...")
 
-        genesis = Block.create_genesis()
-        genesis.header.timestamp = int(time.time())
+        genesis = Block.create_genesis(
+            timestamp=GENESIS_TIMESTAMP,
+            difficulty_target=GENESIS_DIFFICULTY)
+        # VD-3: deterministic genesis — pinned timestamp + pinned target,
+        # no wall-clock, no env. Two fresh boots on the same profile produce
+        # byte-identical genesis headers.
 
         # Genesis coinbase — only minted when a dev fund exists (faucet
         # pre-allocation). With no dev wallet the genesis block carries NO
@@ -1861,6 +1892,17 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
 
         elif path == '/api/v1/info':
             self.json_response(self.chain.get_chain_info())
+
+        elif path == '/api/v1/params':
+            # VD-3: the effective rulebook. An independent verifier
+            # recomputes params_hash from this payload and compares it
+            # against the release notes — no source archaeology needed.
+            self.json_response({
+                'network': NETWORK,
+                'params_hash': PARAMS_HASH,
+                'divergences': ENV_DIVERGENCES,
+                'params': effective_params(NETWORK),
+            })
 
         elif path == '/api/v1/snapshot':
             # Full chain file for standby nodes (always current — read from
