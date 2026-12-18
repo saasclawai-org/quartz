@@ -74,6 +74,15 @@ void quartz_wifi_set_coex_power(void);   /* v083: MIN_MODEM — BLE pair window 
 void quartz_wifi_set_credentials(const char *ssid, const char *pass);  /* v089.9: BLE provisioning */
 bool quartz_wifi_has_creds(void);        /* v089.10: setup-incomplete gate for BLE */
 
+/* v089.21 — WiFi UX: serial provisioning + plain-English diagnostics.
+ * Norman's Dec 18 recovery saga: one typo'd password cost an hour because
+ * the portal hid behind a 20-min BLE window and reasons printed raw. */
+void quartz_wifi_save_creds_serial(const char *ssid, const char *pass); /* 'wifi <ssid> <pass>' */
+bool quartz_wifi_get_stored_ssid(char *out, size_t n);                  /* 'wifi status' */
+void quartz_wifi_request_portal(void);                                  /* 'portal' — reboot into AP now */
+int  quartz_wifi_last_disconnect_reason(void);                          /* -1 = none since boot */
+const char *quartz_wifi_reason_str(int reason);                         /* plain-English reason map */
+
 /**
  * Check if WiFi is connected.
  */

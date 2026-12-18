@@ -248,7 +248,7 @@ static void init_nvs(void) {
 /* ============================================================
  * Serial Console — always-on command interface
  * Runs as its own task; mining keeps running.
- * Commands: help | address | seed | recover <12 words> | pin <d> | setpin <d> | pinstatus | wifi
+ * Commands: help | address | seed | recover <12 words> | pin <d> | setpin <d> | pinstatus | wifi [<ssid> <pass>|status] | portal
  * ============================================================ */
 static void console_task(void *pvParameters) {
     static char line[256];
@@ -297,6 +297,10 @@ static void console_task(void *pvParameters) {
             ESP_LOGI(TAG, "  pin <digits>         unlock (if PIN set)");
             ESP_LOGI(TAG, "  setpin <digits>      set/change PIN");
             ESP_LOGI(TAG, "  pinstatus            PIN state");
+            ESP_LOGI(TAG, "  wifi <ssid> <pass>   set WiFi credentials directly (v089.21)");
+            ESP_LOGI(TAG, "  wifi status          WiFi state + stored SSID + last disconnect reason");
+            ESP_LOGI(TAG, "  wifi                 wipe WiFi credentials — portal starts immediately");
+            ESP_LOGI(TAG, "  portal               reboot into the provisioning portal (creds kept)");
             ESP_LOGI(TAG, "  meshscan             list nearby WiFi networks + channels");
             ESP_LOGI(TAG, "  meshch <1-13|0>      lock/clear portal mesh channel, reboot");
             ESP_LOGI(TAG, "  ble [on|off]          pair-mode BLE window (5 min) for app pairing");
@@ -519,6 +523,49 @@ static void console_task(void *pvParameters) {
         } else if (strcasecmp(line, "ble") == 0 || strcasecmp(line, "ble status") == 0) {
             ESP_LOGI(TAG, "BLE: %s%s", quartz_ble_is_active() ? "on — pair as \"Quartz-Miner\"" : "off ('ble on' = 5-min pair window)",
                      quartz_ble_is_active() && quartz_wallet_is_backup_confirmed() ? " (window)" : " (setup)");
+        } else if (strcasecmp(line, "portal") == 0) {
+            /* v089.21: jump straight into the provisioning portal — no
+             * 20-minute BLE-first wait, no wipe needed. Creds preserved. */
+            quartz_wifi_request_portal();
+            ESP_LOGI(TAG, "Rebooting into the provisioning portal (creds kept)...");
+            vTaskDelay(pdMS_TO_TICKS(500));
+            esp_restart();
+        } else if (strcasecmp(line, "wifi status") == 0) {
+            /* v089.21: plain-English WiFi state — no driver-log archaeology */
+            char ssid[33] = {0};
+            bool have_ssid = quartz_wifi_get_stored_ssid(ssid, sizeof(ssid));
+            int lr = quartz_wifi_last_disconnect_reason();
+            ESP_LOGI(TAG, "WiFi: %s | stored SSID: %s | node %s:%d",
+                     quartz_wifi_is_connected() ? "CONNECTED" :
+                     (g_wifi_state == QZ_WIFI_PORTAL_ACTIVE ? "PORTAL ACTIVE" :
+                      (g_wifi_state == QZ_WIFI_CONNECTING ? "CONNECTING (retrying)" :
+                       g_wifi_state == QZ_WIFI_UNPROVISIONED ? "NOT SET UP" : "IDLE")),
+                     have_ssid ? ssid : "(none stored)",
+                     quartz_wifi_node_host(), quartz_wifi_node_port());
+            if (lr >= 0)
+                ESP_LOGW(TAG, "Last disconnect: reason %d — %s", lr,
+                         quartz_wifi_reason_str(lr));
+            else
+                ESP_LOGI(TAG, "No disconnects since boot");
+        } else if (strncasecmp(line, "wifi ", 5) == 0 &&
+                   strchr(line + 5, ' ') != NULL) {
+            /* v089.21: direct set — 'wifi <ssid> <password>'. One command
+             * replaces the wipe→portal→retype dance for typo fixes.
+             * Password may not contain spaces (rare for WPA2). */
+            const char *ssid = line + 5;
+            const char *sp = strchr(line + 5, ' ');
+            size_t ssid_len = (size_t)(sp - ssid);
+            const char *pass = sp + 1;
+            size_t pass_len = strlen(pass);
+            if (ssid_len == 0 || ssid_len > 32 || pass_len < 8 || pass_len > 63) {
+                ESP_LOGE(TAG, "Usage: wifi <ssid> <password>  (ssid 1-32 chars, password 8-63 chars, no spaces in password)");
+            } else {
+                quartz_wifi_save_creds_serial(ssid, pass);
+                ESP_LOGI(TAG, "Saved — rebooting to join \"%.*s\"...",
+                         (int)ssid_len, ssid);
+                vTaskDelay(pdMS_TO_TICKS(500));
+                esp_restart();
+            }
         } else if (strcasecmp(line, "wifi") == 0) {
             /* v078: wipe WiFi + node settings, reboot into portal */
             nvs_handle_t h;
@@ -526,6 +573,7 @@ static void console_task(void *pvParameters) {
                 nvs_erase_key(h, "ssid");
                 nvs_erase_key(h, "pass");
                 nvs_erase_key(h, "node");
+                nvs_set_i8(h, "wipeflag", 1);   /* v089.21: wipe = portal NOW, skip BLE-first wait */
                 nvs_commit(h);
                 nvs_close(h);
             }
@@ -602,9 +650,29 @@ static void deferred_wifi_task(void *arg) {
      * the idle timer, so BLE provisioning never gets the radio yanked. */
     int timeout_s = quartz_wallet_is_backup_confirmed() ? PROVISION_BLE_WINDOW_S
                                                         : PROVISION_WIFI_FALLBACK_S;
+    /* v089.21: explicit 'wifi' wipe = user wants to re-provision NOW —
+     * skip the BLE-first wait, portal immediately. */
+    nvs_handle_t wh;
+    if (nvs_open("qz_wifi", NVS_READWRITE, &wh) == ESP_OK) {
+        int8_t wf = 0;
+        nvs_get_i8(wh, "wipeflag", &wf);
+        if (wf) nvs_erase_key(wh, "wipeflag");
+        nvs_commit(wh);
+        nvs_close(wh);
+        if (wf) {
+            ESP_LOGI(TAG, "WiFi was wiped by serial — portal starts NOW (no BLE-first wait)");
+            timeout_s = 0;
+        }
+    }
     for (int i = 0; i < timeout_s; i++) {
         if (quartz_wallet_is_backup_confirmed() && quartz_wifi_has_creds()) break;
         if (quartz_ble_is_connected()) i = -1;   /* phone linked — keep waiting */
+        if ((i % 60) == 59 && timeout_s > 0) {
+            /* v089.21: make the BLE-first wait VISIBLE — hidden timers
+             * look like a broken board (Dec 18 incident). */
+            ESP_LOGW(TAG, "⏳ WiFi portal starts in ~%d min (BLE-first) — serial 'portal' jumps there now",
+                     (timeout_s - i + 59) / 60);
+        }
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
     quartz_wifi_init();
@@ -875,6 +943,7 @@ static void mining_task(void *pvParameters) {
                                 nvs_erase_key(h, "ssid");
                                 nvs_erase_key(h, "pass");
                                 nvs_erase_key(h, "node");
+                                nvs_set_i8(h, "wipeflag", 1);   /* v089.21: wipe = portal NOW, skip BLE-first wait */
                                 nvs_commit(h);
                                 nvs_close(h);
                             }
@@ -882,7 +951,7 @@ static void mining_task(void *pvParameters) {
                             vTaskDelay(pdMS_TO_TICKS(500));
                             esp_restart();
                         } else if (strcasecmp(serial_buf, "help") == 0) {
-                            ESP_LOGI(TAG, "Commands: confirm | pin <digits> | setpin <digits> | pinstatus | recover <12 words> | wifi | help");
+                            ESP_LOGI(TAG, "Commands: confirm | pin <digits> | setpin <digits> | pinstatus | recover <12 words> | wifi | portal | wifi status | wifi <ssid> <pass> | help");
                         }
                         serial_pos = 0;
                         serial_buf[0] = '\0';

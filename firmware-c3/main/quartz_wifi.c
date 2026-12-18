@@ -64,6 +64,9 @@ static int s_portal_challenge_idx = 0;  /* random word index for confirmation */
 
 /* State */
 qz_wifi_state_t g_wifi_state = QZ_WIFI_UNPROVISIONED;
+
+/* v089.21: last STA disconnect reason for 'wifi status' diagnostics */
+static int s_last_disconnect_reason = -1;
 qz_mining_state_t g_mining_state = QZ_MINING_IDLE;
 
 static char s_ip_str[16] = {0};
@@ -115,6 +118,69 @@ static void save_wifi_creds(const char *ssid, const char *pass) {
 bool quartz_wifi_has_creds(void) {
     char ssid[33], pass[65];
     return load_wifi_creds(ssid, sizeof(ssid), pass, sizeof(pass));
+}
+
+/* v089.21 — WiFi UX: serial provisioning + plain-English diagnostics.
+ * Norman's Dec 18 recovery saga: one typo'd password cost an hour because
+ * the portal hid behind a 20-min BLE window and reasons printed raw.
+ * Fixes: 'wifi <ssid> <pass>' direct set, 'wifi status' with translated
+ * reasons, 'portal' on-demand AP, wipe→instant-portal. */
+
+const char *quartz_wifi_reason_str(int reason) {
+    switch (reason) {
+    case 1:   return "unspecified";
+    case 2:   return "auth timed out (usually WRONG PASSWORD)";
+    case 8:   return "disassociated (AP rebooted / kicked us)";
+    case 15:  return "4-way handshake failed (WRONG PASSWORD)";
+    case 200: return "beacon timeout (weak signal / interference)";
+    case 201: return "AP NOT FOUND (SSID typo, hidden, or out of range)";
+    case 202: return "AP cannot handle more clients";
+    case 203: return "association failed";
+    case 204: return "handshake timeout";
+    case 205: return "connection failed (usually WRONG PASSWORD or weak signal)";
+    default:  return "see ESP-IDF wifi reason codes";
+    }
+}
+
+int quartz_wifi_last_disconnect_reason(void) {
+    return s_last_disconnect_reason;
+}
+
+void quartz_wifi_save_creds_serial(const char *ssid, const char *pass) {
+    save_wifi_creds(ssid, pass);
+    ESP_LOGI(TAG, "📡 WiFi credentials saved via serial — reboot to join");
+}
+
+bool quartz_wifi_get_stored_ssid(char *out, size_t n) {
+    nvs_handle_t h;
+    if (nvs_open(WIFI_NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
+    esp_err_t e = nvs_get_str(h, WIFI_KEY_SSID, out, &n);
+    nvs_close(h);
+    return (e == ESP_OK && out[0] != '\0');
+}
+
+/* 'portal' cmd: request-flag + reboot → quartz_wifi_init() forces the
+ * portal AP regardless of stored creds (creds are preserved). */
+#define WIFI_KEY_PORTALREQ "portalreq"
+
+void quartz_wifi_request_portal(void) {
+    nvs_handle_t h;
+    if (nvs_open(WIFI_NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_i8(h, WIFI_KEY_PORTALREQ, 1);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static bool consume_portal_request(void) {
+    nvs_handle_t h;
+    int8_t v = 0;
+    if (nvs_open(WIFI_NVS_NS, NVS_READWRITE, &h) != ESP_OK) return false;
+    nvs_get_i8(h, WIFI_KEY_PORTALREQ, &v);
+    if (v) nvs_erase_key(h, WIFI_KEY_PORTALREQ);
+    nvs_commit(h);
+    nvs_close(h);
+    return v == 1;
 }
 
 /* v089.9: BLE provisioning — SSID and password arrive as two separate
@@ -203,7 +269,9 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
             break;
         case WIFI_EVENT_STA_DISCONNECTED: {
             wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
-            ESP_LOGW(TAG, "Disconnected (reason %d), retrying...", d->reason);
+            s_last_disconnect_reason = d->reason;   /* v089.21 'wifi status' */
+            ESP_LOGW(TAG, "Disconnected (reason %d — %s), retrying...",
+                     d->reason, quartz_wifi_reason_str(d->reason));
             s_got_ip = false;
             g_wifi_state = QZ_WIFI_CONNECTING;
             vTaskDelay(pdMS_TO_TICKS(1000));
@@ -599,11 +667,16 @@ void quartz_wifi_init(void) {
     /* Runtime node endpoint: NVS override (portal) or compile-time default */
     load_node_config();
 
+    /* v089.21: 'portal' cmd forces the portal even with creds stored */
+    bool force_portal = consume_portal_request();
+
     char ssid[64] = {0}, pass[64] = {0};
 
-    if (load_wifi_creds(ssid, sizeof(ssid), pass, sizeof(pass))) {
+    if (!force_portal && load_wifi_creds(ssid, sizeof(ssid), pass, sizeof(pass))) {
         start_sta_mode(ssid, pass);
     } else {
+        if (force_portal)
+            ESP_LOGI(TAG, "Portal requested via serial — creds preserved, AP up for re-provisioning");
         start_captive_portal();
     }
     s_wifi_started = true;
