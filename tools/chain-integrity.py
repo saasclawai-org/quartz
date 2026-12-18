@@ -94,8 +94,9 @@ def my_merkle(ids):
     return lvl[0]
 
 def addr_from_pubkey(pub: bytes) -> bytes:
-    payload = bytes([0x3B]) + hashlib.sha256(pub).digest()[:20]
-    return payload + hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
+    """Base58 address-string bytes (matches quartz.crypto.public_key_to_address)."""
+    from quartz.crypto import public_key_to_address
+    return public_key_to_address(pub).encode()
 
 def script_binding_ok(pub: bytes, script: bytes) -> bool:
     if hashlib.sha256(pub).digest() == script: return True
@@ -239,12 +240,11 @@ def main():
     print(f'[*] PoW sweep done in {time.time()-t0:.1f}s: reproduced {pow_hit}/{N} '
           f'({R["pow"]["hit_rate"]}%), unverifiable={len(pow_miss)}')
 
-    # === C. signatures: real Ed25519 + classification + script binding ===
+    # === C. signatures: real Ed25519 (wire from||to||sats + sighash fallback) ===
     t0 = time.time()
     from nacl.signing import VerifyKey
     sig_ok = sig_bad = zero_sig = wots = 0
     sig_fail_samples = []
-    bind_bad = 0
     for h, hashhex, hdr, txsj, miner, cbaddr, ts_col, diff_col in rows:
         txs = json.loads(txsj.decode() if isinstance(txsj, bytes) else txsj)
         for k, tx in enumerate(txs):
@@ -256,14 +256,29 @@ def main():
                     zero_sig += 1; continue
                 if len(sig) > 64:
                     wots += 1; continue
-                try:
-                    VerifyKey(pub).verify(sh, sig); sig_ok += 1
-                except Exception:
+                # wire message (2026-12-18 correction: from||to||sats with the
+                # proper base58 address — the v1 audit's raw-bytes address was
+                # a verifier bug, not a chain violation)
+                from_addr = addr_from_pubkey(pub).decode('ascii', 'ignore')
+                to_addr = (bytes.fromhex(tx['outputs'][0]['script']).decode('ascii', 'ignore')
+                           if tx['outputs'] else '')
+                amount = tx['outputs'][0]['amount'] if tx['outputs'] else 0
+                wire = f"{from_addr}{to_addr}{amount}".encode()
+                okv = False
+                for m in (wire, sh):
+                    try:
+                        VerifyKey(pub).verify(m, sig); okv = True; break
+                    except Exception:
+                        pass
+                if okv:
+                    sig_ok += 1
+                else:
                     sig_bad += 1
                     if len(sig_fail_samples) < 10:
                         sig_fail_samples.append(dict(height=h, tx_index=k))
     R['signatures'] = dict(ed25519_verified_ok=sig_ok, ed25519_VERIFIED_FAIL=sig_bad,
                            zero_sig_synthetic=zero_sig, wots_plus=wots,
+                           rule='wire from||to||sats (reconstructed) + sighash fallback',
                            fail_samples=sig_fail_samples)
     print(f'[*] signature sweep done in {time.time()-t0:.1f}s: ed25519_ok={sig_ok} '
           f'FAIL={sig_bad} zero-sig={zero_sig} wots={wots}')

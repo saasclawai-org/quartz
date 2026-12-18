@@ -687,12 +687,19 @@ class QuartzChain:
         # no wall-clock, no env. Two fresh boots on the same profile produce
         # byte-identical genesis headers.
 
-        # Genesis coinbase — only minted when a dev fund exists (faucet
-        # pre-allocation). With no dev wallet the genesis block carries NO
-        # coinbase: supply starts at 0 and equals height × reward exactly.
-        if self.dev_wallet:
-            # v3: pay the dev/faucet wallet DIRECTLY (payout_addr) — the
-            # legacy sha256(miner_id) script was unspendable by any wallet.
+        # Genesis coinbase — 2026-12-18 (Norman): the 50 QZ premine is
+        # allocated to the faucet wallet — live on testnet and pinned for
+        # mainnet via the VD-3 genesis spec ('coinbase': 'faucet'). The
+        # spec gates the mint: a pinned premine without a dev/faucet
+        # wallet fails loudly at fresh boot — never silently produce a
+        # no-premine genesis against the pin. v3 pays the wallet DIRECTLY
+        # (payout_addr) — the legacy sha256(miner_id) script was
+        # unspendable by any wallet.
+        if _GENESIS_SPEC.get('coinbase') == 'faucet':
+            if not self.dev_wallet:
+                raise RuntimeError(
+                    "genesis pin requires a dev/faucet wallet for the 50 QZ "
+                    "premine (set QUARTZ_DEV_WALLET=1 or provide dev-wallet.json)")
             coinbase = Transaction.coinbase(
                 b'\x00' * 6, INITIAL_GENESIS_REWARD, 0,
                 payout_addr=self.dev_wallet['address'])
@@ -3461,11 +3468,15 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     self.json_error(400, "Public key does not match sender address")
                     return
                 
-                if message_hex:
-                    msg = bytes.fromhex(message_hex)
-                else:
-                    # Reconstruct the message that was signed
-                    msg = f"{from_addr}{to_addr}{amount_sats}".encode()
+                # v2026-12-18: the signed message MUST bind from||to||amount —
+                # block validation reconstructs exactly this from the tx
+                # contents, so a client-supplied message that differs would
+                # pass intake but never confirm. Firmware posts its message;
+                # it must match the reconstruction.
+                msg = f"{from_addr}{to_addr}{amount_sats}".encode()
+                if message_hex and bytes.fromhex(message_hex) != msg:
+                    self.json_error(400, "message does not match from/to/amount")
+                    return
 
                 if not verify_signature(pub_key, msg, sig):
                     self.json_error(400, "Invalid signature")

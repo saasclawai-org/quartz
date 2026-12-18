@@ -33,7 +33,7 @@ from .crystal_hash import (crystal_hash_verify, crystal_hash_firmware,
 # serialized with its nonce field zeroed + the nonce appended as 8 LE bytes —
 # exactly what the ESP32 boards hash). Set by testnet.py at startup.
 P1_POW_MODE = 'legacy'
-from .crypto import validate_address, public_key_to_address
+from .crypto import validate_address, public_key_to_address, verify_signature
 from .quantum_crypto import (
     MERKLE_AUTH_SIZE,
     QSIG_SIZE,
@@ -547,16 +547,27 @@ def validate_transaction(tx: Transaction, utxo_set: UTXOSet,
                     f"(current height {height})")
 
         # Signature verification — two accepted forms:
-        #   1. Ed25519-style: 64-byte signature + 32-byte pubkey.
-        #      The reference implementation accepts well-formed signatures
-        #      (real verification requires PyNaCl; attestation.py handles
-        #      device-level signatures).
+        #   1. Ed25519-style: 64-byte signature + 32-byte pubkey. NOW FULLY
+        #      VERIFIED (2026-12-18 chain-integrity audit): the wire message
+        #      is from||to||amount_sats, reconstructed from tx contents —
+        #      exactly what /api/v1/send and the faucet verify at intake —
+        #      with the canonical sighash accepted as fallback for future
+        #      full-tx-signing flows.
         #   2. WOTS+ quantum: QSIG_SIZE-byte signature + 32-byte Merkle-root
         #      pubkey. Fully verified here, and the one-time slot it burns
         #      is checked against `ots_used` so it can never be reused.
         if len(sig) == 64:
             if len(pubkey) != 32:
                 return (False, 0, spends, creates, f"input {i}: invalid pubkey length")
+            _from_addr = public_key_to_address(pubkey)
+            _to_addr = (tx.outputs[0][1].decode('ascii', 'ignore')
+                        if tx.outputs else '')
+            _amt = tx.outputs[0][0] if tx.outputs else 0
+            _wire_msg = f"{_from_addr}{_to_addr}{_amt}".encode()
+            if (not verify_signature(pubkey, _wire_msg, sig)
+                    and not verify_signature(pubkey, tx.sighash, sig)):
+                return (False, 0, spends, creates,
+                        f"input {i}: invalid Ed25519 signature")
         elif len(sig) == QSIG_SIZE:
             if len(pubkey) != 32:
                 return (False, 0, spends, creates, f"input {i}: invalid pubkey length")
@@ -655,7 +666,6 @@ def validate_block(block: Block, height: int, prev_block: Optional[Block],
     # 2026-12-10 (it used to decode Bitcoin compact bits; that mismatch was
     # the Dec 2026 external audit's difficulty-encoding trap).
     header_hash = block.header.hash
-    print(f"🔍 P1 val: mode={P1_POW_MODE} height={height} claimed={block.header.difficulty_target}")
     if P1_POW_MODE == 'adopt':
         # CrystalHash PoW over the as-mined input, across the fleet's
         # firmware variants (scratchpad sizes × HMAC modes — the SAME

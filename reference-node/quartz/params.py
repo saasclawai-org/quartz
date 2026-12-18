@@ -77,7 +77,9 @@ PINNED_PARAMS = {
             'version': 1,
             'timestamp': 0,          # epoch-zero genesis; pinned, not time()
             'difficulty_target': 20,
-            'coinbase': 'none',      # no premine, no dev fund: empty genesis
+            # 2026-12-18 (Norman): 50 QZ genesis premine allocated to the
+            # faucet wallet — live on testnet, pinned here for mainnet.
+            'coinbase': 'faucet',
         },
     },
     'testnet': {
@@ -94,7 +96,9 @@ PINNED_PARAMS = {
             'version': 1,
             'timestamp': 0,
             'difficulty_target': 16,
-            'coinbase': 'none',      # dev fund dead — genesis carries no coinbase
+            # 2026-12-18 (Norman): 50 QZ premine to the faucet wallet (the
+            # live genesis already pays it — the pin now matches policy).
+            'coinbase': 'faucet',
         },
     },
 }

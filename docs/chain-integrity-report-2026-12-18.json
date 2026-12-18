@@ -1,5 +1,5 @@
 {
- "started": "2026-12-18T17:58:57Z",
+ "started": "2026-12-18T18:30:07Z",
  "blocks_analyzed": 8376,
  "crystal_impl_crosscheck": "10/10 identical to node reference",
  "genesis": {
@@ -28,7 +28,7 @@
   "version": 1,
   "timestamp": 0,
   "difficulty_target": 16,
-  "coinbase": "none"
+  "coinbase": "faucet"
  },
  "genesis_vs_pin": {
   "timestamp_match": false,
@@ -66,52 +66,12 @@
   }
  },
  "signatures": {
-  "ed25519_verified_ok": 0,
-  "ed25519_VERIFIED_FAIL": 25,
+  "ed25519_verified_ok": 25,
+  "ed25519_VERIFIED_FAIL": 0,
   "zero_sig_synthetic": 0,
   "wots_plus": 0,
-  "fail_samples": [
-   {
-    "height": 61,
-    "tx_index": 1
-   },
-   {
-    "height": 420,
-    "tx_index": 1
-   },
-   {
-    "height": 1023,
-    "tx_index": 1
-   },
-   {
-    "height": 2091,
-    "tx_index": 1
-   },
-   {
-    "height": 2120,
-    "tx_index": 1
-   },
-   {
-    "height": 2122,
-    "tx_index": 1
-   },
-   {
-    "height": 2124,
-    "tx_index": 1
-   },
-   {
-    "height": 2126,
-    "tx_index": 1
-   },
-   {
-    "height": 2128,
-    "tx_index": 1
-   },
-   {
-    "height": 2130,
-    "tx_index": 1
-   }
-  ]
+  "rule": "wire from||to||sats (reconstructed) + sighash fallback",
+  "fail_samples": []
  },
  "ledger": {
   "final_utxos_mine": 8399,
@@ -216,8 +176,8 @@
   "replay_tip_hash": "ef69f1194bb7a80622cd5091a44302ee2f11f043c38bbd112f2ab39c9212bd01",
   "nodes": {
    "seed": {
-    "height": 8375,
-    "total_supply": 35142199996000,
+    "height": 8446,
+    "total_supply": 35440399996000,
     "_raw_keys": [
      "height",
      "best_hash",
@@ -234,8 +194,8 @@
     ]
    },
    "refnode": {
-    "height": 8375,
-    "total_supply": 35142199996000,
+    "height": 8446,
+    "total_supply": 35440399996000,
     "_raw_keys": [
      "height",
      "best_hash",
@@ -253,5 +213,5 @@
    }
   }
  },
- "finished": "2026-12-18T17:59:04Z"
+ "finished": "2026-12-18T18:30:14Z"
 }
