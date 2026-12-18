@@ -167,7 +167,7 @@ async function ping() {
     pill.textContent = p.models && p.models.length > 1
       ? '● online · ' + p.backend + ' · ' + p.models.length + ' models on the menu'
       : '● online · ' + p.backend + ' · ' + p.model + ' · ' + p.price_qz + ' QZ/prompt';
-    renderModels(p.models, p.model);
+    renderModels(p.models, MODELS.some(x => x.model === SEL_MODEL) ? SEL_MODEL : p.model);
   } catch (e) {
     pill.className = 'offline';
     pill.textContent = '● node offline — see setup below';
