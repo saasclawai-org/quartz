@@ -126,7 +126,7 @@ from quartz.crypto import (create_new_wallet, public_key_to_address,
 # Consensus engine
 from quartz.consensus import (
     ConsensusEngine, UTXOSet, UTXO, Mempool,
-    validate_transaction, validate_block, apply_block,
+    validate_transaction, validate_block, apply_block, set_device_keys,
     MAX_BLOCK_TXS, MAX_BLOCK_SIZE, TX_DATA_LIMIT, MIN_RELAY_FEE,
     timelock_enabled, timelock_status,
 )
@@ -1764,6 +1764,7 @@ def _load_miner_keys():
         return _miner_keys_cache['map']
     _miner_keys_cache['mtime'] = mtime
     _miner_keys_cache['map'] = km
+    set_device_keys(km)  # v090.2: push into the consensus PoW matrix
     return km
 
 
@@ -3084,6 +3085,10 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                         # adoption freeze).
                         _block._p1_raw_header = header_bytes
                         _block._p1_nonce = int(nonce)
+                        # v090.2: keyed miners — stash the registered device
+                        # key so validate_block's PoW matrix can reproduce the
+                        # HMAC-gated hash (keyless variants never match it).
+                        _block._p1_device_key = _load_miner_keys().get(miner_addr)
                         _bits_before = self.chain.consensus.current_difficulty
                         # 2026-12-16 equal-race: validate against the SERVED
                         # difficulty (per-miner calibration), not the chain
@@ -4299,6 +4304,7 @@ def standby_sync():
                           flush=True)
             best_peer, best_height, best_hash, best_genesis = pick_best_peer(infos)
             chain = QuartzAPIHandler.chain
+            _load_miner_keys()  # v090.2: refresh DEVICE_KEYS for keyed-block sync
             local_height = len(chain.blocks)
 
             # Genesis identity guard (Bitcoin-style fork follow): if the

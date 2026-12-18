@@ -42,6 +42,21 @@ EXACT served bits via expected_difficulty_override (testnet.py:3093).
 """
 KOLKA_FLOOR = -4
 KOLKA_CEIL = 8
+"""
+v090.2: registered mining device keys — full address → 64-hex key.
+Populated by testnet's _load_miner_keys() push (the seed writes it on
+registration; standby nodes read the same file). The adopt PoW matrix
+tries these keys for keyed miners whose hashes don't reproduce keylessly
+(previously every keyed submit died at block validation — the faucet
+replenishment path was dead since the Dec-11 adopt flip).
+"""
+DEVICE_KEYS = {}
+
+
+def set_device_keys(d):
+    """Replace the registered device-key registry (address → key hex)."""
+    DEVICE_KEYS.clear()
+    DEVICE_KEYS.update(d or {})
 from .crypto import validate_address, public_key_to_address, verify_signature
 from .quantum_crypto import (
     MERKLE_AUTH_SIZE,
@@ -704,6 +719,24 @@ def validate_block(block: Block, height: int, prev_block: Optional[Block],
         _cands = [_ser]
         if len(_ser) == 80 and not getattr(block, '_p1_raw_header', None):
             _cands.append(_ser[:76] + b'\x00\x00\x00\x00')
+        # v090.2: keyed candidates — the submit-path stash (the exact key
+        # that verified the share) then the registered-key registry
+        # (sync/replay paths on standby nodes).
+        _dk_opts = []
+        _stash_dk = getattr(block, '_p1_device_key', None)
+        if _stash_dk:
+            try:
+                _dk_opts.append(bytes.fromhex(_stash_dk) if isinstance(_stash_dk, str)
+                                else bytes(_stash_dk))
+            except Exception:
+                pass
+        for _khex in (DEVICE_KEYS or {}).values():
+            try:
+                _kb = bytes.fromhex(_khex)
+            except Exception:
+                continue
+            if _kb not in _dk_opts:
+                _dk_opts.append(_kb)
         header_hash = None
         for _cand in _cands:
             for _sz in (16384, 32768, SCRATCHPAD_SIZE):
@@ -711,6 +744,19 @@ def validate_block(block: Block, height: int, prev_block: Optional[Block],
                     _vh = crystal_hash_firmware(_cand, _p1_nonce,
                                                 scratchpad_size=_sz,
                                                 software_hmac_fallback=_fb)
+                    if check_difficulty(_vh, block.header.difficulty_target):
+                        header_hash = _vh
+                        break
+                if header_hash is not None:
+                    break
+                # v090.2: keyed variants — device_key overrides the software
+                # fallback (HMAC with the registered key). Unlocks registered
+                # keyed miners whose hashes never reproduce keylessly.
+                for _dk in _dk_opts:
+                    _vh = crystal_hash_firmware(_cand, _p1_nonce,
+                                                scratchpad_size=_sz,
+                                                software_hmac_fallback=True,
+                                                device_key=_dk)
                     if check_difficulty(_vh, block.header.difficulty_target):
                         header_hash = _vh
                         break
