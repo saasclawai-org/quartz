@@ -3,7 +3,7 @@
 Instructions for AI agents (and humans) working on the Quartz testnet chain and fleet.
 Written 2026-12-19 after the 2026-12-18 evening arc (audit → sig enforcement → Kolka → keyed unlock → seed deploy → Pi update). Every gotcha below was learned the hard way — read before touching nodes.
 
-Other docs: `README.md` (the project), `MAINNET.md`, `ROADMAP.md`, `TODO.md`, `docs/quartz-equal-race-fairness.md` (the Kolka spec), `docs/chain-integrity-report-2026-12-18.json` (the audit).
+Other docs: `README.md` (the project), `STRUCTURE.md` (the whole-project structure: core, Pi, miners, mobile wallet, website), `MAINNET.md`, `ROADMAP.md`, `TODO.md`, `docs/quartz-equal-race-fairness.md` (the Kolka spec), `docs/chain-integrity-report-2026-12-18.json` (the audit).
 
 ## What Quartz is
 
