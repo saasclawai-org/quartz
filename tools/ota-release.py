@@ -485,6 +485,31 @@ def _ed25519_verify_pub(pub, msg, sig):
         hashlib.sha512(sig[:32] + pub + msg).digest(), 'little') % _L
     return _ed_equal(_ed_mult(_ED_B, s), _ed_add(R, _ed_mult(A, h)))
 
+def cmd_site(args):
+    """Mirror the site docroot to IPFS, pin it, report the root CID.
+    Phase a of the site-on-IPFS roadmap (docs/ota-ipfs-design.md §11)."""
+    import subprocess
+    root = args.docroot
+    if not os.path.isdir(root):
+        sys.exit(f"docroot not found: {root}")
+    r = subprocess.run(
+        ['ipfs', 'add', '-r', '--cid-version', '1', '--raw-leaves',
+         '--quieter', root],
+        capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"ipfs add -r failed: {r.stderr.strip()[-300:]}")
+    cid = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ''
+    if not cid:
+        sys.exit("ipfs add -r returned no root CID")
+    rec = os.path.join(REPO_ROOT, 'tools', 'site-mirror-cid.txt')
+    with open(rec, 'w') as f:
+        f.write(cid + '\n')
+    print(f"🌐 site mirror root CID: {cid}")
+    print(f"   local gateway:  http://127.0.0.1:8080/ipfs/{cid}/")
+    print(f"   public gateway: https://ipfs.io/ipfs/{cid}/ (rate-limited)")
+    print(f"   recorded: {rec}")
+
+
 def main():
     ap = argparse.ArgumentParser(
         description='Quartz OTA release tool (signed manifests)')
@@ -509,6 +534,11 @@ def main():
     v.add_argument('--manifest', required=True)
     v.add_argument('--skip-check-secrets', action='store_true')
     v.set_defaults(func=cmd_verify)
+
+    s = sub.add_parser('site', help='mirror the site docroot to IPFS + pin (Phase a)')
+    s.add_argument('--docroot', default='/srv/saasclaw/projects/quartz/repo',
+                   help='site docroot to mirror')
+    s.set_defaults(func=cmd_site)
 
     args = ap.parse_args()
     args.func(args)

@@ -116,3 +116,12 @@ swarm — the network serves its own website.
 - Fleet propagation: boards polling the seed pick up ota_version 6 on
   their next check (the NVS floor is 5); LAN gateways sync their ota
   dirs (rsync) or pull by CID once Phase 2 lands.
+
+**Phase a DONE (2026-12-19):** the docroot mirrored — root CID
+`bafybeiailmo74fpgzy6giqsi46i4dhar4oehtwgsa7t5zawa4l63tm6suy` (1.3 GB,
+579 files, pinned; includes the firmware source + downloads + wallet PWA
+— the repo IS the site, so the source publishes with it). Gateway-served
+verified: flash.html, the bins, the wallet dir all 200 via the local
+gateway. Wired: `tools/ota-release.py site` re-mirrors + records the CID
+(tools/site-mirror-cid.txt) on every site deploy. Next: the DNSLink
+cutover (Phase b — the Cloudflare TXT via API).
