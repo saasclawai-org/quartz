@@ -24,6 +24,7 @@ A testnet PoW chain (quartzchain.net) mined by an ESP32 fleet using hardware-bou
 
 ## Deployment mechanics — READ BEFORE TOUCHING THE SEED
 
+- **The deploy script**: `tools/deploy-seed.sh` — dry-run by default (stages to /tmp/seed-dryrun + runs the verify_pinned import test, touches nothing), `--execute` for the real deploy (backups → sudo cp → chown → restart → post-checks), `--list` shows the workspace-vs-deployed diff. The manual sequence below is what the script encodes — fall back to it only if the script doesn't fit.
 - The seed runs **/srv/quartz-node** — a deployed copy frozen at the last deploy. The workspace (`reference-node/`) is canonical. Deploy = copy the changed files + restart:
   ```bash
   sudo cp <changed files> /srv/quartz-node/... && sudo chown nmoore:nmoore <files>
