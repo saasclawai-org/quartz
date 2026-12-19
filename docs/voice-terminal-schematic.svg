@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 880" font-family="'DejaVu Sans Mono', ui-monospace, monospace">
+  <rect x="0" y="0" width="1280" height="880" fill="#0f172a"/>
+  <text x="30" y="42" font-size="22" font-weight="bold" fill="#e5e7eb">Quartz Voice Terminal — hardware schematic v0.1</text>
+  <text x="30" y="66" font-size="13" fill="#94a3b8">$12 BOM: ESP32-S3-WROOM-1 + INMP441 I2S mic + MAX98357A I2S amp + 8Ω speaker + PTT button — I2S0 = mic RX, I2S1 = speaker TX</text>
+
+  <!-- legend -->
+  <g font-size="12" fill="#94a3b8">
+    <line x1="700" y1="30" x2="740" y2="30" stroke="#38bdf8" stroke-width="4"/><text x="746" y="34">I2S audio</text>
+    <line x1="830" y1="30" x2="870" y2="30" stroke="#f87171" stroke-width="4"/><text x="876" y="34">5V</text>
+    <line x1="920" y1="30" x2="960" y2="30" stroke="#fbbf24" stroke-width="4"/><text x="966" y="34">3V3</text>
+    <line x1="1020" y1="30" x2="1060" y2="30" stroke="#64748b" stroke-width="4"/><text x="1066" y="34">GND</text>
+    <line x1="1120" y1="30" x2="1160" y2="30" stroke="#34d399" stroke-width="4"/><text x="1166" y="34">button</text>
+  </g>
+
+  <!-- wires (drawn first, sit behind blocks) -->
+  <g stroke-width="3" fill="none">
+    <!-- mic power + i2s to S3 -->
+    <line x1="290" y1="280" x2="480" y2="280" stroke="#fbbf24"/>
+    <line x1="290" y1="310" x2="480" y2="310" stroke="#64748b"/>
+    <line x1="290" y1="350" x2="480" y2="350" stroke="#38bdf8"/>
+    <line x1="290" y1="390" x2="480" y2="390" stroke="#38bdf8"/>
+    <line x1="290" y1="430" x2="480" y2="430" stroke="#38bdf8"/>
+    <!-- L/R to GND stub -->
+    <line x1="290" y1="470" x2="330" y2="470" stroke="#64748b"/>
+    <!-- S3 to amp: power -->
+    <line x1="820" y1="280" x2="950" y2="280" stroke="#f87171"/>
+    <line x1="820" y1="310" x2="950" y2="310" stroke="#64748b"/>
+    <!-- S3 to amp: i2s -->
+    <line x1="820" y1="350" x2="950" y2="350" stroke="#38bdf8"/>
+    <line x1="820" y1="390" x2="950" y2="390" stroke="#38bdf8"/>
+    <line x1="820" y1="430" x2="950" y2="430" stroke="#38bdf8"/>
+    <!-- amp to speaker -->
+    <line x1="1150" y1="350" x2="1170" y2="350" stroke="#e5e7eb"/>
+    <line x1="1150" y1="390" x2="1170" y2="390" stroke="#e5e7eb"/>
+    <!-- button -->
+    <line x1="560" y1="600" x2="560" y2="640" stroke="#34d399"/>
+    <!-- usb 5V rail to amp VIN -->
+    <path d="M 230 680 H 870 V 280 H 950" stroke="#f87171"/>
+    <!-- gnd rail: usb to S3 -->
+    <path d="M 230 720 H 440 V 310 H 480" stroke="#64748b"/>
+  </g>
+
+  <!-- junction dots -->
+  <circle cx="870" cy="280" r="5" fill="#f87171"/>
+
+  <!-- ground glyphs -->
+  <g stroke="#64748b" stroke-width="2" fill="none">
+    <line x1="330" y1="470" x2="350" y2="470"/><line x1="334" y1="475" x2="346" y2="475"/><line x1="338" y1="480" x2="342" y2="480"/>
+  </g>
+  <text x="354" y="474" font-size="11" fill="#94a3b8">L/R → GND (left ch)</text>
+
+  <!-- INMP441 block -->
+  <rect x="70" y="180" width="220" height="330" rx="8" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
+  <text x="90" y="210" font-size="16" font-weight="bold" fill="#e5e7eb">INMP441</text>
+  <text x="90" y="230" font-size="12" fill="#94a3b8">I2S MEMS microphone</text>
+  <text x="280" y="284" text-anchor="end" font-size="12" fill="#e5e7eb">VDD</text>
+  <text x="280" y="314" text-anchor="end" font-size="12" fill="#e5e7eb">GND</text>
+  <text x="280" y="354" text-anchor="end" font-size="12" fill="#38bdf8">SD</text>
+  <text x="280" y="394" text-anchor="end" font-size="12" fill="#38bdf8">SCK</text>
+  <text x="280" y="434" text-anchor="end" font-size="12" fill="#38bdf8">WS</text>
+  <text x="280" y="474" text-anchor="end" font-size="12" fill="#94a3b8">L/R</text>
+  <circle cx="290" cy="280" r="4" fill="#fbbf24"/><circle cx="290" cy="310" r="4" fill="#64748b"/>
+  <circle cx="290" cy="350" r="4" fill="#38bdf8"/><circle cx="290" cy="390" r="4" fill="#38bdf8"/>
+  <circle cx="290" cy="430" r="4" fill="#38bdf8"/><circle cx="290" cy="470" r="4" fill="#64748b"/>
+
+  <!-- ESP32-S3 block -->
+  <rect x="480" y="160" width="340" height="440" rx="8" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
+  <text x="500" y="190" font-size="16" font-weight="bold" fill="#e5e7eb">ESP32-S3-WROOM-1</text>
+  <text x="500" y="210" font-size="12" fill="#94a3b8">the miner + the voice client</text>
+  <text x="500" y="284" font-size="12" fill="#fbbf24">3V3 (S3 LDO out)</text>
+  <text x="500" y="314" font-size="12" fill="#64748b">GND</text>
+  <text x="500" y="354" font-size="12" fill="#38bdf8">GPIO10 — I2S0 SD in</text>
+  <text x="500" y="394" font-size="12" fill="#38bdf8">GPIO12 — I2S0 SCK</text>
+  <text x="500" y="434" font-size="12" fill="#38bdf8">GPIO11 — I2S0 WS</text>
+  <text x="800" y="284" text-anchor="end" font-size="12" fill="#f87171">5V</text>
+  <text x="800" y="314" text-anchor="end" font-size="12" fill="#64748b">GND</text>
+  <text x="800" y="354" text-anchor="end" font-size="12" fill="#38bdf8">GPIO9 — I2S1 DIN</text>
+  <text x="800" y="394" text-anchor="end" font-size="12" fill="#38bdf8">GPIO8 — I2S1 BCLK</text>
+  <text x="800" y="434" text-anchor="end" font-size="12" fill="#38bdf8">GPIO7 — I2S1 LRC</text>
+  <text x="560" y="594" font-size="12" fill="#34d399">GPIO4 — PTT</text>
+  <circle cx="480" cy="280" r="4" fill="#fbbf24"/><circle cx="480" cy="310" r="4" fill="#64748b"/>
+  <circle cx="480" cy="350" r="4" fill="#38bdf8"/><circle cx="480" cy="390" r="4" fill="#38bdf8"/>
+  <circle cx="480" cy="430" r="4" fill="#38bdf8"/>
+  <circle cx="820" cy="280" r="4" fill="#f87171"/><circle cx="820" cy="310" r="4" fill="#64748b"/>
+  <circle cx="820" cy="350" r="4" fill="#38bdf8"/><circle cx="820" cy="390" r="4" fill="#38bdf8"/>
+  <circle cx="820" cy="430" r="4" fill="#38bdf8"/>
+  <circle cx="560" cy="600" r="4" fill="#34d399"/>
+
+  <!-- MAX98357A block -->
+  <rect x="950" y="180" width="200" height="320" rx="8" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
+  <text x="970" y="210" font-size="16" font-weight="bold" fill="#e5e7eb">MAX98357A</text>
+  <text x="970" y="230" font-size="12" fill="#94a3b8">I2S 3W class-D amp</text>
+  <text x="970" y="284" font-size="12" fill="#f87171">VIN</text>
+  <text x="970" y="314" font-size="12" fill="#64748b">GND</text>
+  <text x="970" y="354" font-size="12" fill="#38bdf8">DIN</text>
+  <text x="970" y="394" font-size="12" fill="#38bdf8">BCLK</text>
+  <text x="970" y="434" font-size="12" fill="#38bdf8">LRC</text>
+  <circle cx="950" cy="280" r="4" fill="#f87171"/><circle cx="950" cy="310" r="4" fill="#64748b"/>
+  <circle cx="950" cy="350" r="4" fill="#38bdf8"/><circle cx="950" cy="390" r="4" fill="#38bdf8"/>
+  <circle cx="950" cy="430" r="4" fill="#38bdf8"/>
+
+  <!-- speaker -->
+  <rect x="1170" y="320" width="95" height="100" rx="8" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
+  <text x="1180" y="355" font-size="13" fill="#e5e7eb">8Ω 3W</text>
+  <text x="1180" y="375" font-size="13" fill="#e5e7eb">speaker</text>
+  <circle cx="1170" cy="350" r="4" fill="#e5e7eb"/><circle cx="1170" cy="390" r="4" fill="#e5e7eb"/>
+
+  <!-- USB power -->
+  <rect x="70" y="640" width="160" height="80" rx="8" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
+  <text x="90" y="670" font-size="14" font-weight="bold" fill="#e5e7eb">USB-C</text>
+  <text x="90" y="692" font-size="12" fill="#94a3b8">5V power in</text>
+  <circle cx="230" cy="680" r="4" fill="#f87171"/><circle cx="230" cy="720" r="4" fill="#64748b"/>
+
+  <!-- PTT button -->
+  <rect x="540" y="640" width="140" height="80" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="2"/>
+  <text x="555" y="670" font-size="14" font-weight="bold" fill="#34d399">PTT button</text>
+  <text x="555" y="692" font-size="12" fill="#94a3b8">GPIO4 → GND</text>
+
+  <!-- notes -->
+  <g font-size="12" fill="#94a3b8">
+    <text x="480" y="640">the pipeline: mic → I2S0 → gateway → Whisper → quartz-llm → Piper → I2S1 → speaker</text>
+    <text x="480" y="760">power: USB-C 5V → amp VIN + S3 module (the LDO → 3V3 for the mic)</text>
+    <text x="480" y="780">the ESP32 is the thin client — the gateway does STT → LLM → TTS</text>
+  </g>
+</svg>
