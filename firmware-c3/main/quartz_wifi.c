@@ -277,6 +277,8 @@ int quartz_wifi_consecutive_failures(void) {
     return s_consec_fails;
 }
 
+static void start_captive_portal(void);   /* v089.25 fwd decl — the wifi-fail recovery task runs it */
+
 static void wifi_fail_ble_task(void *arg) {
     if (!quartz_wallet_is_backup_confirmed()) vTaskDelete(NULL);
     if (!quartz_ble_is_active()) {
@@ -285,8 +287,14 @@ static void wifi_fail_ble_task(void *arg) {
         quartz_ble_init();
     }
     quartz_ble_pair_window_start(300);
-    ESP_LOGW(TAG, "📡 WiFi failing repeatedly — BLE pair window OPEN (5 min). "
-                  "Fix credentials in the app or serial 'wifi <ssid> <pass>'");
+    /* v089.25: portal fallback — 5 straight STA failures on a confirmed
+     * board means the stored creds don't work. Land in the captive portal
+     * so the board can be re-provisioned over WiFi (192.168.4.1); the STA
+     * retries self-heal once the creds are fixed. */
+    start_captive_portal();
+    ESP_LOGW(TAG, "📡 WiFi failing repeatedly — BLE pair window OPEN (5 min) + "
+                  "portal AP up. Fix credentials in the app, serial "
+                  "'wifi <ssid> <pass>', or 192.168.4.1");
     vTaskDelete(NULL);
 }
 
@@ -295,6 +303,10 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
     if (base == WIFI_EVENT) {
         switch (id) {
         case WIFI_EVENT_STA_START:
+            /* v089.25: portal mode — the STA has no creds to connect with;
+             * connecting an empty STA just churns the radio and starves the
+             * portal AP beacons. */
+            if (g_wifi_state == QZ_WIFI_PORTAL_ACTIVE) break;
             ESP_LOGI(TAG, "STA started, connecting...");
             esp_wifi_connect();
             break;
@@ -305,6 +317,10 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
                 break;
             }
             s_last_disconnect_reason = d->reason;   /* v089.21 'wifi status' */
+            /* v089.25: portal mode — the STA has no creds; don't count the
+             * empty-config failures, don't clobber the portal state, and
+             * leave the radio to the AP beacons. */
+            if (g_wifi_state == QZ_WIFI_PORTAL_ACTIVE) break;
             s_consec_fails++;                        /* v089.24 smart re-advertise */
             ESP_LOGW(TAG, "Disconnected (reason %d — %s), retrying...",
                      d->reason, quartz_wifi_reason_str(d->reason));

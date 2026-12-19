@@ -192,18 +192,42 @@ static void clear_node_spec(void) {
  * Event handler
  * ============================================================ */
 
+static void start_captive_portal(void);   /* v089.24 fwd decl — the wifi-fail recovery task runs it */
+static int  s_consec_fails = 0;
+static bool s_auto_portal_spawned = false;
+
+static void wifi_fail_portal_task(void *arg) {
+    start_captive_portal();
+    ESP_LOGW(TAG, "📡 WiFi failing repeatedly — portal AP up. Re-provision at 192.168.4.1");
+    vTaskDelete(NULL);
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t base,
                                 int32_t id, void *data) {
     if (base == WIFI_EVENT) {
         switch (id) {
         case WIFI_EVENT_STA_START:
+            /* v089.24: portal mode — the STA has no creds; connecting an
+             * empty STA churns the radio and starves the portal AP. */
+            if (g_wifi_state == QZ_WIFI_PORTAL_ACTIVE) break;
             ESP_LOGI(TAG, "STA started, connecting...");
             esp_wifi_connect();
             break;
         case WIFI_EVENT_STA_DISCONNECTED: {
             wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
-            ESP_LOGW(TAG, "Disconnected (reason %d), retrying...", d->reason);
+            /* v089.24: portal mode — the STA has no creds; preserve the
+             * portal state, leave the radio to the AP beacons. */
+            if (g_wifi_state == QZ_WIFI_PORTAL_ACTIVE) break;
+            s_consec_fails++;
+            ESP_LOGW(TAG, "Disconnected (reason %d), retrying... (%d consecutive)",
+                     d->reason, s_consec_fails);
             s_got_ip = false;
+            if (s_consec_fails == 5 && !s_auto_portal_spawned) {
+                /* v089.24: portal fallback — the stored creds don't work;
+                 * land in the captive portal for WiFi re-provisioning. */
+                s_auto_portal_spawned = true;
+                xTaskCreate(wifi_fail_portal_task, "qz_wifi_portal", 4096, NULL, 3, NULL);
+            }
             g_wifi_state = QZ_WIFI_CONNECTING;
             vTaskDelay(pdMS_TO_TICKS(1000));
             esp_wifi_connect();
