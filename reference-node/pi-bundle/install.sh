@@ -65,6 +65,8 @@ cp -r "$DIR/quartz" "$DIR/testnet.py" "$DEST/"
 # 2026-12-11): without this file the node defaults to legacy and would
 # reject every CrystalHash-mined block it syncs.
 cp "$DIR/p1-mode.txt" "$DEST/"
+cp "$DIR/miner_keys.json" "$DEST/"
+cp "$DIR/allowed_miners.json" "$DEST/"
 # LLM node (optional flavor): script only; service/key handled below.
 # A missing llm_node.py (bare bundle) just means no LLM flavor — not an error.
 [ -f "$DIR/llm_node.py" ] && cp "$DIR/llm_node.py" "$DEST/"
@@ -107,6 +109,8 @@ fi
 #      INSTALL_LLM=ollama  install Ollama + pull model (real inference)
 #      INSTALL_LLM=mock    demo backend, no model (works on any Pi)
 #      INSTALL_LLM=1       auto: ollama if already present, else mock
+#      INSTALL_LLM=0       skip — NEVER touch an existing LLM node (no
+#                          restart, no backend rewrite, no model pull)
 #      unset + interactive tty → ask; unset + no tty → skip silently
 #
 #    Price and model: PRICE_QZ=0.25 LLM_MODEL=qwen2.5:1.5b sudo bash install.sh
@@ -119,7 +123,7 @@ if [ -z "$INSTALL_LLM" ] && [ -t 0 ]; then
   case "$_yn" in y|Y|yes|YES) INSTALL_LLM=1 ;; esac
 fi
 
-if [ -n "$INSTALL_LLM" ] && [ -f "$DEST/llm_node.py" ]; then
+if [ -n "$INSTALL_LLM" ] && [ "$INSTALL_LLM" != "0" ] && [ -f "$DEST/llm_node.py" ]; then
   echo
   echo "== LLM node =="
   # Signed Ed25519 receipts need PyNaCl

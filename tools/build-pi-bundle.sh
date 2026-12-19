@@ -14,6 +14,7 @@ mkdir -p "$STAGE"
 
 cp -r reference-node/quartz "$STAGE/"
 cp reference-node/testnet.py "$STAGE/"
+chmod +x reference-node/pi-bundle/install.sh
 cp reference-node/pi-bundle/install.sh \
    reference-node/pi-bundle/quartz-node.service \
    reference-node/pi-bundle/quartz-llm.service \
@@ -35,6 +36,10 @@ if [ -f /srv/quartz-node/testnet-data/chain.json ]; then
 else
   echo "WARNING: no live chain.json found — bundle will have an empty snapshot"
 fi
+# Registered mining device keys — the PoW matrix needs these to validate
+# keyed miners' blocks during sync (keyed unlock, 2026-12-18).
+cp /srv/quartz-node/miner_keys.json "$STAGE/"
+cp /srv/quartz-node/allowed_miners.json "$STAGE/"
 
 find "$STAGE" -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
 
