@@ -27,7 +27,7 @@ Scope: firmware release distribution — manifest format, pin lifecycle, signing
 ## 4. Release flow (publish side)
 
 1. Build the app bins, both variants (the existing idf.py flow).
-2. `ipfs add --cid-version 1 --raw-leech <bin>` → one CID per variant (raw-leech: immutable file, no DAG overhead).
+2. `ipfs add --cid-version 1 --raw-leaves <bin>` → one CID per variant (raw-leech: immutable file, no DAG overhead).
 3. Pin: `ipfs pin add` on the release authority.
 4. Manifest v6: add `"cid"` per bin (next to file/sha256/size); bump `ota_version`; `released_at`.
 5. Sign: Ed25519 over the canonical manifest (the existing release key — Phase 1 traces + secures its storage).
@@ -80,3 +80,39 @@ Failure semantics: all sources fail → keep serving the local dir; the boards k
 - The LAN serving: `/api/v1/ota/bins` + the airgap story.
 - The trust anchors: Ed25519 + sha256.
 - The flasher: the browser install remains the fresh-install path.
+
+## 11. Roadmap: quartzchain.net on IPFS (Norman directive 2026-12-19)
+
+The end state: the **site itself** hosted on IPFS, held up by the node
+swarm — the network serves its own website.
+
+- The site build → `ipfs add` (the static tree) → IPNS publish (the
+  mutable name) + DNSLink (`_dnslink.quartzchain.net` TXT → the IPNS
+  name) — the domain resolves to content the swarm holds.
+- The nodes pin the site root CID (Tier A nodes serve the gateways;
+  every node that fetches pins a copy — the swarm holds it).
+- The gateway front: nginx falls back to the IPFS gateway; public IPFS
+  gateways serve the site when the VPS is down.
+- Phased: (a) mirror the site to IPFS alongside the VPS (zero-risk
+  redundancy), (b) DNSLink cutover with the VPS as the primary origin,
+  (c) the swarm holds the primary copy.
+- The OTA bins and the site: the same release pipeline (the bins + the
+  site artifacts in one IPFS publish).
+- The Pi Zero tier: miner gateways serve the site to their LAN via the
+  existing local HTTP paths — no kubo needed (the same Tier B fetch
+  semantics).
+
+## 12. First IPFS release (shipped 2026-12-19, Phase 1 complete)
+
+- ota_version **6** live on the seed: v089.25 C3 + v089.24 classic (the
+  portal-first firmware).
+- CIDs: c3 `bafybeicvu5yzgo2wy6cvntwrv6uzq6sxwlzoeqdlzl524yf4ogpmymsyuu`,
+  classic `bafybeiez73ndg7w37unbl5b57bq2h6iynm6ccglfgogtrk77q6anbznwoe`
+  (CIDv1 raw-leaves, pinned).
+- Signature verified, both bins sha256 OK, the seed serves the manifest
+  with the CIDs.
+- The release tool: `tools/ota-release.py release` gains the ipfs
+  add+pin step (the `--no-ipfs` escape for airgap releases).
+- Fleet propagation: boards polling the seed pick up ota_version 6 on
+  their next check (the NVS floor is 5); LAN gateways sync their ota
+  dirs (rsync) or pull by CID once Phase 2 lands.

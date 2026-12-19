@@ -376,6 +376,24 @@ def cmd_release(args):
         shutil.copyfile(args.classic if chip == 'classic' else args.c3,
                         os.path.join(ota_dir, e['file']))
 
+    # v0.2.40-era IPFS flow (Norman directive 2026-12-19: IPFS is a node
+    # requirement — every release is published + pinned to the
+    # content-addressed swarm; the CIDs ride in the signed manifest):
+    if not args.no_ipfs:
+        import subprocess
+        for chip, e in sorted(bins.items()):
+            src = args.classic if chip == 'classic' else args.c3
+            r = subprocess.run(
+                ['ipfs', 'add', '--cid-version', '1', '--raw-leaves',
+                 '--quieter', src],
+                capture_output=True, text=True)
+            if r.returncode != 0:
+                sys.exit(f"ipfs add failed for {chip}: {r.stderr.strip()[-300:]}")
+            cid = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ''
+            if not cid:
+                sys.exit(f"ipfs add returned no CID for {chip}")
+            e['cid'] = cid
+
     released_at = args.released_at or datetime.now(
         timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
@@ -482,6 +500,8 @@ def main():
     r.add_argument('--c3', help='ESP32-C3 app bin')
     r.add_argument('--data-dir', default=DEFAULT_DATA_DIR,
                    help='node DATA_DIR (default: reference-node/testnet-data)')
+    r.add_argument('--no-ipfs', action='store_true',
+                   help='skip the ipfs add+pin (local-dir release only)')
     r.add_argument('--released-at', help='ISO timestamp override')
     r.set_defaults(func=cmd_release)
 
