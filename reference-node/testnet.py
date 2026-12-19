@@ -129,6 +129,7 @@ from quartz.consensus import (
     validate_transaction, validate_block, apply_block, set_device_keys,
     MAX_BLOCK_TXS, MAX_BLOCK_SIZE, TX_DATA_LIMIT, MIN_RELAY_FEE,
     timelock_enabled, timelock_status,
+    FREEZE_GUARD_STALL_MULTIPLE, FREEZE_GUARD_MIN_INTERVAL_S,
 )
 
 # 2026-12-13 storage port: SQLite persistence lane (QUARTZ_STORAGE=sqlite)
@@ -172,8 +173,8 @@ assert TESTNET_BLOCK_TIME == effective_params(NETWORK)['block_time'], (
 
 def freeze_guard_next_bits(current_bits: int, tip_timestamp: int, now: float,
                            target_block_time: int, last_descend: float,
-                           min_interval_s: float = 60.0,
-                           stall_multiple: int = 10) -> int:
+                           min_interval_s: float = FREEZE_GUARD_MIN_INTERVAL_S,
+                           stall_multiple: int = FREEZE_GUARD_STALL_MULTIPLE) -> int:
     """Emergency stall backstop — RESPECIFIED 2026-12-15 (Review 03 §05).
 
     The TRIGGER is necessarily wall-clock: a stall is the real-time
@@ -185,6 +186,11 @@ def freeze_guard_next_bits(current_bits: int, tip_timestamp: int, now: float,
     block mined under the descended bits carries them in its header, so
     the descent becomes chain data and the work-rate controller re-steers
     once blocks resume.
+
+    Constants come from quartz.consensus (2026-12-19, single source of
+    truth): this live descent and the replay-side acceptance
+    (max_guard_descent_bits) can never drift — every descent the seed
+    performs is one other nodes accept.
 
     Returns the descended bits value, or None when no descent is due.
     """
@@ -343,7 +349,15 @@ def calib_target_bits(chain, miner_addr, default_bits):
                min(default_bits + CALIB_DELTA_CEIL, want))
     last = ent.get('last_served')
     if last is not None:
+        # 2026-12-19: step-smoothing operates INSIDE the calibration
+        # window, never outside it. The old order (window clamp, then a
+        # free step-clamp) let a stale last_served drag the served bits
+        # below default−4 after a fast runtime climb — served bits left
+        # the accept window and the block was born invalid on every
+        # other node (the h9106-class "13 outside [16, 28]" rejects).
         want = max(last - CALIB_MAX_STEP, min(last + CALIB_MAX_STEP, want))
+        want = max(default_bits + CALIB_DELTA_FLOOR,
+                   min(default_bits + CALIB_DELTA_CEIL, want))
     ent['last_served'] = want
     info = {'addr': key, 'rate_hps': round(ent['rate'], 1),
             'want_bits': want, 'default_bits': default_bits,
@@ -1743,7 +1757,11 @@ def _load_allowed_miners():
 
 # === 2026-12-14 v2: registered mining keys (keyed-gate verification) ===
 # address → mining key (hex). Managed by the hardware track; hot-reloads.
-MINER_KEYS_PATH = '/srv/quartz-node/miner_keys.json'
+# v090.2: env-overridable — standby nodes (Pi bundle) ship their own copy at
+# $DEST/miner_keys.json and point QUARTZ_MINER_KEYS_FILE at it. The seed and
+# the refnode use the default (both live on this box).
+MINER_KEYS_PATH = os.environ.get('QUARTZ_MINER_KEYS_FILE',
+                                 '/srv/quartz-node/miner_keys.json')
 _miner_keys_cache = {'mtime': None, 'map': {}}
 
 

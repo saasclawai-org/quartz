@@ -40,8 +40,54 @@ to the seed's live served-bits state, so they accept claimed difficulty within
 these bounds of the chain-derived default; the seed's submit path enforces the
 EXACT served bits via expected_difficulty_override (testnet.py:3093).
 """
-KOLKA_FLOOR = -4
+# 2026-12-19: floor widened −4 → −8. Data (freeze-guard-replay over the
+# full 9163-block chain): per-miner calibration step-lag served claims
+# up to 7 bits below the derived expected (h9106: claim 13 vs derived
+# 20) — the serving clamp order let a stale last_served drag served bits
+# below default−4 after a fast runtime climb. The serving side is fixed
+# to keep future claims inside [default−4, default+8] (testnet.py
+# calib_target_bits); −8 is the transitional tolerance covering the
+# historical chain and rollout-era mixed serving. CEIL unchanged (+8 —
+# observed max high-side delta exactly +8).
+KOLKA_FLOOR = -8
 KOLKA_CEIL = 8
+
+# Freeze-guard replay (2026-12-19): the seed's emergency stall backstop
+# (freeze_guard_next_bits, seed runtime) descends −1 bit per
+# FREEZE_GUARD_MIN_INTERVAL_S while the tip is older than
+# FREEZE_GUARD_STALL_MULTIPLE × target block time. The descent is
+# wall-clock on the seed but replayable from headers alone: a block's
+# timestamp gap vs its parent caps how deep the guard could have gone
+# before that block was mined. Sync/replay/fork validation widens the
+# Kolka window's lower bound by that depth (validate_block §4). These
+# constants are the single source of truth — the seed runtime's guard
+# imports them, so the live descent and the replay can never drift.
+# MAX_DESCENT bounds the replay against timestamp inflation (a block may
+# stamp up to 2 h ahead; uncapped that would buy ~115 replay bits — the
+# cap keeps the worst case bounded while covering real stalls of many
+# hours, e.g. the 2026-12-18/19 overnight 15→8 descent).
+FREEZE_GUARD_STALL_MULTIPLE = 10
+FREEZE_GUARD_MIN_INTERVAL_S = 60.0
+FREEZE_GUARD_MAX_DESCENT_BITS = 16
+
+
+def max_guard_descent_bits(gap_s: int, target_block_time: int) -> int:
+    """Most bits the freeze guard could have descended before a block
+    mined gap_s seconds after its parent — reproducible by an independent
+    replayer from the two header timestamps alone.
+
+    Mirrors freeze_guard_next_bits: descent starts once the tip is older
+    than stall_multiple × target block time, then −1 bit per
+    min_interval_s. The +1 covers the serve-time race where the first
+    descent lands just past the threshold before the board's block is
+    timestamped; FREEZE_GUARD_MAX_DESCENT_BITS bounds timestamp gaming.
+    """
+    threshold = FREEZE_GUARD_STALL_MULTIPLE * int(target_block_time)
+    stale = int(gap_s) - threshold
+    if stale <= 0:
+        return 0
+    return min(FREEZE_GUARD_MAX_DESCENT_BITS,
+               1 + int(stale // int(FREEZE_GUARD_MIN_INTERVAL_S)))
 """
 v090.2: registered mining device keys — full address → 64-hex key.
 Populated by testnet's _load_miner_keys() push (the seed writes it on
@@ -658,6 +704,7 @@ def validate_block(block: Block, height: int, prev_block: Optional[Block],
                   skip_tx_validation: bool = False,
                   ots_used: Optional[Dict[str, int]] = None,
                   difficulty_bounds: Optional[Tuple[int, int]] = None,
+                  target_block_time: Optional[int] = None,
                   ) -> Tuple[bool, str, int]:
     """
     Validate a block against consensus rules.
@@ -799,13 +846,33 @@ def validate_block(block: Block, height: int, prev_block: Optional[Block],
     # within the Kolka calibration bounds on sync/replay paths where per-miner
     # served bits are seed-live state and not chain data (2026-12-18: enables
     # equal-race calibrated blocks to cross-validate).
+    # 2026-12-19 freeze-guard replay: while the tip is stale the seed's
+    # emergency backstop descends BELOW the derived expected — by design
+    # (Review 03 §05) but outside the old window's reach, so every
+    # guard-descended block was born invalid on every other node (the
+    # refnode reject→resync churn of Dec 18/19 and the reorg rollback
+    # "difficulty mismatch: 14 != 10"). The descent is wall-clock on the
+    # seed yet replayable from headers: the block's timestamp gap vs its
+    # parent caps how deep the guard could have gone before mining. The
+    # window's lower bound widens by exactly that depth when the caller
+    # supplies target_block_time; claims deeper than replayable stay
+    # invalid, claims above expected still need the Kolka headroom. The
+    # exact-match branch is unchanged — the seed knows the served bits,
+    # and its own runtime already reflects the descent.
+    _guard_floor = 0
+    if prev_block is not None and target_block_time is not None:
+        _guard_floor = max_guard_descent_bits(
+            block.header.timestamp - prev_block.header.timestamp,
+            target_block_time)
     if difficulty_bounds is not None:
         _lo, _hi = difficulty_bounds
-        if not (expected_difficulty + _lo <= block.header.difficulty_target
+        if not (expected_difficulty + _lo - _guard_floor
+                <= block.header.difficulty_target
                 <= expected_difficulty + _hi):
             return (False,
                     f"difficulty mismatch: {block.header.difficulty_target} "
-                    f"outside [{expected_difficulty + _lo}, {expected_difficulty + _hi}]",
+                    f"outside [{expected_difficulty + _lo - _guard_floor}, "
+                    f"{expected_difficulty + _hi}]",
                     0)
     elif block.header.difficulty_target != expected_difficulty:
         return (False,
@@ -1200,6 +1267,7 @@ class ConsensusEngine:
             ots_used=ots_seed,
             difficulty_bounds=(None if expected_difficulty_override is not None
                                else (KOLKA_FLOOR, KOLKA_CEIL)),
+            target_block_time=self.block_time,
         )
 
     def accept_block(self, block: Block,
@@ -1537,11 +1605,20 @@ class ConsensusEngine:
             prev = self.blocks[-1]
             height = len(self.blocks)
             expected_diff = self.get_expected_difficulty(height)
+            # 2026-12-19 freeze-guard replay: branch blocks cross-validate
+            # under the SAME Kolka window as sync/replay (the old exact
+            # match against the active chain's derived value rejected
+            # calibrated/stale-era finds — the Dec 18/19 "difficulty
+            # mismatch: 14 != 10" reorg rollback). prev is the branch
+            # block's real parent, so the guard-floor replay sees the
+            # branch's own staleness.
             is_valid, reason, _ = validate_block(
                 block=b, height=height, prev_block=prev,
                 utxo_set=self.utxo_set,
                 current_difficulty=self.current_difficulty,
                 expected_difficulty=expected_diff,
+                difficulty_bounds=(KOLKA_FLOOR, KOLKA_CEIL),
+                target_block_time=self.block_time,
             )
             if not is_valid:
                 return rollback(f"branch block invalid at height {height}: {reason}")
