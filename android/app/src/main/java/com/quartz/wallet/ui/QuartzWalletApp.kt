@@ -963,15 +963,15 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
                 // don't go silent ("no way to confirm" was this invisibility)
                 seedWiped.value = true
             } else if (!seedConfirmedSession.value && seedWords.value == null) {
-                /* v0.2.34: a confirmed board can serve a stale words copy —
-                 * if this phone's wallet already controls this miner, treat
-                 * words as wiped instead of re-showing the confirmation card */
-                val localAddr = SoftwareWallet.load(actx)?.third
-                if (walletAddress.isEmpty() || localAddr == null || localAddr != walletAddress) {
-                    seedWords.value = words
-                } else {
-                    seedWiped.value = true
-                }
+                /* v0.2.40: the old local-address heuristic (phone wallet
+                 * controls this miner → swallow the words) is GONE. v089.24
+                 * firmware zeroes the GATT seed on confirm, so a non-empty
+                 * read can only come from an UNCONFIRMED board — always run
+                 * the backup flow when words arrive. The heuristic misfired
+                 * on re-paired+reflashed boards: fresh seed swallowed,
+                 * "Seed already backed up" shown, words never displayed
+                 * (2026-12-19). */
+                seedWords.value = words
             }
         }
         bleManager.onSeedConfirmed = {
@@ -1007,6 +1007,13 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
             isConnected = false
             statusMsg = "Bond forgotten — scanning…"
             isScanning = true
+            /* v0.2.40: forget must also reset the seed-backup flow — the old
+             * block left seedWiped/seedWords set, so re-pairing showed "Seed
+             * already backed up" and skipped the backup on a board that
+             * needed it (2026-12-19). */
+            seedWiped.value = false
+            seedWords.value = null
+            seedConfirmedSession.value = false
             bleManager.startScan()
         }
         /* v0.2.33: re-entering the Miner tab while still connected — the
