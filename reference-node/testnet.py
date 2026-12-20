@@ -2505,13 +2505,19 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 self.json_response(stats)
 
         elif path == '/api/v1/dev-fund':
+            # 2026-12-20: honesty fix. The dev fund was killed
+            # (get_dev_fund_reward is permanently 0). The old payload served a
+            # fabricated "5% allocation / 4-year vesting / 50K bug bounty"
+            # spec against whatever opt-in wallet file existed — including a
+            # plain miner wallet. Serve the truth.
             info = self.chain.get_chain_info()
             self.json_response({
-                "address": info['dev_fund_address'],
-                "balance_qz": info['dev_fund_balance_qz'],
-                "vesting_period": "4 years (~525,600 blocks)",
-                "allocation_pct": 5,
-                "uses": ["Development", "Bug bounty (50K QZ)", "Ecosystem grants"],
+                "dev_fund": "none",
+                "allocation_pct": 0,
+                "note": ("Dev fund killed: dev_fund_reward is permanently 0 "
+                         "and no dev wallet is configured on this node. Any "
+                         "historical dev-wallet fields were opt-in miner "
+                         "wallets, not a dev fund."),
             })
 
         elif path == '/api/v1/miners':

@@ -29,7 +29,7 @@ Quartz is a decentralized cryptocurrency designed to be mined **exclusively** on
 - **On-Chain Messaging** — Transactions carry an optional data field (up to 256 bytes). Send messages that are permanently recorded on the blockchain.
 - **LoRa Mesh** — Miners gossip over LoRa (2-15km range). No internet, WiFi, or cellular needed. Works offline in rural areas.
 - **Captive Portal WiFi** — First boot creates a WiFi hotspot. Connect your phone, enter your WiFi password, and the device auto-connects forever. No computer needed for setup.
-- **Fair Launch** — No premine, no ICO, no VC. MIT licensed. 42M total supply.
+- **Fair Launch** — No dev fund, no ICO, no VC. MIT licensed. 42M emission + 50 QZ genesis allocation to the faucet.
 
 ## Quantum Resistance
 
