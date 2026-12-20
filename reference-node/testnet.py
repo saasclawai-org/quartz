@@ -943,16 +943,21 @@ class QuartzChain:
     def get_chain_info(self):
         """Get chain summary for API."""
         total_supply = sum(self.balances.values())
-        # Node-side hashrate estimate: 2^difficulty / observed mean gap.
+        # Node-side hashrate estimate: 2^difficulty / median block gap.
         # Self-reported hashrates are nominal and ~6x understated — the
         # estimate from actual block intervals is the honest number.
+        # 2026-12-20: median over a wider window (last 145 blocks) instead of
+        # mean over 60 — mean over a short window swings wildly when a stall
+        # or a fast burst enters the window (site showed 53 vs 405 within an
+        # hour). Median is robust to those outliers; window ~1 difficulty epoch.
         try:
-            _bl = self.blocks[-61:]
+            import statistics as _stats
+            _bl = self.blocks[-145:]
             _gaps = [b.header.timestamp - a.header.timestamp
                      for a, b in zip(_bl, _bl[1:])]
             _gaps = [g for g in _gaps if g > 0] or [TESTNET_BLOCK_TIME]
-            _mean_gap = sum(_gaps) / len(_gaps)
-            network_hashrate_est = int((2 ** self.current_difficulty) / max(_mean_gap, 1))
+            _med_gap = _stats.median(_gaps)
+            network_hashrate_est = int((2 ** self.current_difficulty) / max(_med_gap, 1))
         except Exception:
             network_hashrate_est = 0
         return {
