@@ -3121,7 +3121,7 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                             _block,
                             expected_difficulty=_tpl.get('target_bits'))
                         if not _is_valid:
-                            print(f"❌ P1 adoption rejected: {_reject_reason}")
+                            print(f"❌ P1 adoption rejected ({miner_addr[:16]}): {_reject_reason}")
                             _vs = getattr(self.chain, '_verify_stats', None)
                             if _vs is not None:
                                 _vs['adoption_rejected'] = _vs.get('adoption_rejected', 0) + 1

@@ -10,7 +10,7 @@
 #   deploy-seed.sh deploy    # backup -> copy code -> restart -> verify
 #   deploy-seed.sh diff      # show the actual diffs
 set -euo pipefail
-SRC="$HOME/.openclaw/workspace/quartz/reference-node"
+SRC="/home/nmoore/.openclaw/workspace/quartz/reference-node"
 DST="/srv/quartz-node"
 FILES=(testnet.py $(cd "$SRC" && ls quartz/*.py))
 
