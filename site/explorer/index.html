@@ -153,6 +153,7 @@
         const API = '/api/v1';
         let NAMES = {};      // address -> label (on-chain registry)
         let MINER_ADDR = {}; let MINER_NAME = {}; // miner_id -> address / registry name
+        let MINER_ADDR_BY_ADDRESS = {}; let MINER_NAME_BY_ADDRESS = {}; // address -> id / name
 
         async function fetchJSON(path) {
             const resp = await fetch(API + path);
@@ -175,6 +176,8 @@
                 });
                 const miners = await fetchJSON('/miners');
                 (miners.miners || []).forEach(mn => { MINER_ADDR[mn.id] = mn.address; MINER_NAME[mn.id] = mn.name; });
+                MINER_ADDR_BY_ADDRESS = {}; MINER_NAME_BY_ADDRESS = {};
+                (miners.miners || []).forEach(mn => { if (mn.address) { MINER_ADDR_BY_ADDRESS[mn.address] = mn.id; MINER_NAME_BY_ADDRESS[mn.address] = mn.name; } });
             } catch (e) { console.error('Names error:', e); }
         }
 
@@ -186,6 +189,19 @@
             if (addr && NAMES[addr]) return `${who} · ${NAMES[addr].label}`;
             if (addr) return `${who} · ${addr.slice(0, 8)}…`;
             return minerId;
+        }
+
+        // Block miner label: prefer block.miner_address (miner_id can be zeroed
+        // on some chain data); fall back to the old miner_id registry lookup.
+        function blockMinerLabel(block) {
+            const addr = block && block.miner_address;
+            if (addr) {
+                const who = MINER_NAME_BY_ADDRESS[addr];
+                if (who && NAMES[addr]) return `${who} · ${NAMES[addr].label}`;
+                if (who) return `${who} · ${addr.slice(0, 8)}…`;
+                return `${addr.slice(0, 8)}…${addr.slice(-6)}`;
+            }
+            return minerLabel(block && block.miner_id);
         }
 
         async function loadInfo() {
@@ -250,7 +266,7 @@
                     <div class="detail-row"><span class="key">Version</span><span class="val">${block.version}</span></div>
                     <div class="detail-row"><span class="key">Difficulty</span><span class="val">${block.difficulty} bits</span></div>
                     <div class="detail-row"><span class="key">Nonce</span><span class="val">${block.nonce}</span></div>
-                    <div class="detail-row"><span class="key">Miner</span><span class="val">${minerLabel(block.miner_id)}</span></div>
+                    <div class="detail-row"><span class="key">Miner</span><span class="val">${blockMinerLabel(block)}</span></div>
                     <div class="detail-row"><span class="key">Merkle Root</span><span class="val">${block.merkle_root}</span></div>
                     <div class="detail-row"><span class="key">Size</span><span class="val">${block.size_bytes} bytes</span></div>
                     <div class="detail-row"><span class="key">Reward</span><span class="val">${block.reward_qz.toFixed(4)} QZ</span></div>
