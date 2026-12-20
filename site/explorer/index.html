@@ -120,6 +120,7 @@
             <div class="stat-card"><div class="label">Active Miners</div><div class="value" id="stat-miners">—</div><div class="sub" id="stat-miners-total" style="font-size:0.72rem;color:#6b7280;margin-top:2px"></div></div>
             <div class="stat-card"><div class="label">Block Time</div><div class="value" id="stat-blocktime">30s</div></div>
             <div class="stat-card"><div class="label">Difficulty</div><div class="value" id="stat-diff">—</div></div>
+            <div class="stat-card"><div class="label">Hashrate</div><div class="value" id="stat-hash">—</div><div class="sub" id="stat-hash-sub" style="font-size:0.72rem;color:#6b7280;margin-top:2px"></div></div>
             <div class="stat-card"><div class="label">Circulating</div><div class="value" id="stat-circ">—</div></div>
         </div>
 
@@ -183,6 +184,8 @@
                 document.getElementById('stat-miners').textContent = info.hardware_miners;
                 document.getElementById('stat-miners-total').textContent = info.miners_total ? info.miners_total + ' lifetime' : '';
                 document.getElementById('stat-diff').textContent = info.difficulty;
+                document.getElementById('stat-hash').textContent = (info.network_hashrate_est || info.total_hashrate || '—') + ' H/s';
+                if (info.network_hashrate_est && info.total_hashrate) document.getElementById('stat-hash-sub').textContent = 'self-reported ' + info.total_hashrate + ' H/s';
                 document.getElementById('stat-circ').textContent = info.circulating_pct + '%';
             } catch (e) {
                 console.error('Info error:', e);
