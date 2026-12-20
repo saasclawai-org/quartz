@@ -37,6 +37,7 @@ extern "C" {
 
 /* Create the OTA background task (idempotent). Call once from app_main. */
 void quartz_ota_start(void);
+void quartz_ota_force_check(void);   /* manual `update` command */
 
 /* Mining/HTTP layer hooks (cheap, call from any task): */
 void quartz_ota_note_work_poll(void);    /* one successful work fetch */

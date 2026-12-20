@@ -534,18 +534,26 @@ static void quartz_serial_command(const char *cmd)
                   cc == '.' || cc == ':' || cc == '-' || cc == '/'))
                 ok = false;
         }
+        if (ok && strstr(spec, "://")) {
+            ok = false;  /* v089.22: a scheme poisons the NVS spec — the boot parser rejects it and falls back to the seed */
+            ESP_LOGW(TAG, "Node spec contains a scheme — host[:port] only, no https://");
+        }
         if (ok) {
             nvs_handle_t h;
-            if (nvs_open("qz_wifi", NVS_READWRITE, &h) == ESP_OK) {
+            int rc_open = nvs_open("qz_wifi", NVS_READWRITE, &h);
+            if (rc_open == ESP_OK) {
                 nvs_set_str(h, "node", spec);
                 nvs_commit(h);
                 nvs_close(h);
                 ESP_LOGI(TAG, "Node endpoint set to %s — rebooting…", spec);
                 vTaskDelay(pdMS_TO_TICKS(500));
                 esp_restart();
+            } else {
+                ESP_LOGE(TAG, "Node endpoint NOT saved — nvs_open(qz_wifi) failed rc=%d "
+                              "(the silent no-op that ate pre-v089.22 re-points)", rc_open);
             }
         } else {
-            ESP_LOGW(TAG, "Usage: node <host[:port]>  (e.g. node 192.168.1.142 or node quartzchain.net)");
+            ESP_LOGW(TAG, "Usage: node <host[:port]>  (e.g. node 192.168.1.142 or node quartzchain.net — no scheme)");
         }
     } else if (strcasecmp(cmd, "node") == 0) {
         ESP_LOGI(TAG, "Node endpoint: %s:%d", quartz_wifi_node_host(), quartz_wifi_node_port());
@@ -574,7 +582,9 @@ static void quartz_serial_command(const char *cmd)
             ESP_LOGI(TAG, "Register both lines with the hardware track to enable keyed verification.");
         } else {
             ESP_LOGW(TAG, "No device mining key loaded.");
-        }
+        }} else if (strcasecmp(cmd, "update") == 0) {
+        ESP_LOGI(TAG, "Manual OTA check requested — fetching manifest now…");
+        quartz_ota_force_check();
     } else if (strcasecmp(cmd, "ble on") == 0) {
         if (!quartz_wallet_is_backup_confirmed()) {
             ESP_LOGI(TAG, "BLE already on (setup mode) — pair as \"Quartz-Miner\"");

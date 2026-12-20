@@ -72,6 +72,7 @@ static const char *TAG = "QZ.OTA";
 static volatile uint32_t s_work_polls = 0;      /* successful fetch count */
 static volatile uint8_t  s_confirm_streak = 0;  /* consecutive successes  */
 static volatile bool     s_task_started = false;
+static volatile bool     s_force_check  = false;   /* manual update command */
 static volatile bool     s_ota_in_progress = false;
 
 /* ------------------------------------------------------------------ */
@@ -599,6 +600,14 @@ static void quartz_ota_task(void *pvParameters) {
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(5000));
         ota_try_confirm();
+        if (s_force_check) {
+            s_force_check = false;
+            last_checked_polls = s_work_polls;
+            if (quartz_wifi_is_connected()) {
+                ESP_LOGI(TAG, "manual update requested — checking now…");
+                ota_check();
+            }
+        }
         uint32_t polls = s_work_polls;
         if (polls / OTA_POLLS_BETWEEN_CHECKS >
             last_checked_polls / OTA_POLLS_BETWEEN_CHECKS) {
@@ -618,6 +627,13 @@ void quartz_ota_start(void) {
     xTaskCreate(quartz_ota_task, "qz_ota", 8192, NULL, 2, NULL);
     ESP_LOGI(TAG, "OTA task started (check on boot + every %d work polls)",
              OTA_POLLS_BETWEEN_CHECKS);
+}
+
+void quartz_ota_force_check(void) {
+    /* Manual `update` command: run an OTA check on the next task cycle
+     * (≤5 s) instead of waiting for the poll-count multiple. */
+    if (!s_task_started) quartz_ota_start();
+    s_force_check = true;
 }
 
 #endif /* ESP_PLATFORM */

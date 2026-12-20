@@ -487,6 +487,27 @@ static void console_task(void *pvParameters) {
                     quartz_ble_is_unlocked() ? "YES" : "NO");
         } else if (strcasecmp(line, "meshscan") == 0) {
             quartz_wifi_scan_dump();
+        } else if (strcasecmp(line, "devkey") == 0) {
+            /* v089.26: parity port from classic v089.21 — prints the eFuse
+             * mining key + wallet address for keyed-gate registration.
+             * Reads the key on demand (no mining-path state touched). */
+            uint8_t mk[32];
+            if (quartz_efuse_get_key(mk) == QZ_OK) {
+                char khex[65];
+                for (int i = 0; i < 32; i++) {
+                    snprintf(khex + i * 2, 3, "%02x", mk[i]);
+                }
+                khex[64] = '\0';
+                ESP_LOGI(TAG, "Device mining key: %s", khex);
+                const char *waddr = quartz_wallet_get_address();
+                ESP_LOGI(TAG, "Wallet address: %s", waddr ? waddr : "(none)");
+                ESP_LOGI(TAG, "Register both lines to enable keyed verification.");
+            } else {
+                ESP_LOGW(TAG, "No device mining key loaded.");
+            }
+        } else if (strcasecmp(line, "update") == 0) {
+            ESP_LOGI(TAG, "Manual OTA check requested — fetching manifest now…");
+            quartz_ota_force_check();
         } else if (strncasecmp(line, "meshch ", 7) == 0) {
             int ch = atoi(line + 7);
             if (ch >= 0 && ch <= 13) {
