@@ -71,6 +71,9 @@ static const char *TAG = "QZ.OTA";
 /* State */
 static volatile uint32_t s_work_polls = 0;      /* successful fetch count */
 static volatile uint8_t  s_confirm_streak = 0;  /* consecutive successes  */
+static char             s_dns_host[64] = {0};   /* last-good OTA DNS cache */
+static uint32_t         s_dns_ip   = 0;
+static bool             s_dns_valid = false;
 static volatile bool     s_task_started = false;
 static volatile bool     s_force_check  = false;   /* manual update command */
 static volatile bool     s_ota_in_progress = false;
@@ -151,8 +154,29 @@ static int ota_connect(const char *path) {
     const char *host = quartz_wifi_node_host();
     int port = quartz_wifi_node_port();
 
-    struct hostent *he = gethostbyname(host);
-    if (!he || !he->h_addr_list[0]) {
+    /* 2026-12-20: DNS on home networks is flaky (observed live — boards
+     * mine fine but OTA's per-request gethostbyname intermittently fails,
+     * stalling every OTA check). Try resolution up to 3x, then fall back
+     * to the last-known-good address for this host. */
+    struct in_addr resolved = {0};
+    bool have_addr = false;
+    struct hostent *he = NULL;
+    for (int _dns_try = 0; _dns_try < 3 && !he; _dns_try++) {
+        he = gethostbyname(host);
+        if (!he) vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    if (he && he->h_addr_list[0]) {
+        resolved = *((struct in_addr *)he->h_addr_list[0]);
+        snprintf(s_dns_host, sizeof(s_dns_host), "%s", host);
+        s_dns_ip = resolved.s_addr;
+        s_dns_valid = true;
+        have_addr = true;
+    } else if (s_dns_valid && strcmp(s_dns_host, host) == 0) {
+        ESP_LOGW(TAG, "DNS failed for %s — using last-known address", host);
+        resolved.s_addr = s_dns_ip;
+        have_addr = true;
+    }
+    if (!have_addr) {
         ESP_LOGW(TAG, "DNS failed for %s", host);
         return -1;
     }
@@ -167,7 +191,7 @@ static int ota_connect(const char *path) {
     struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)port);
-    addr.sin_addr = *((struct in_addr *)he->h_addr_list[0]);
+    addr.sin_addr = resolved;
     if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         close(sock);
         return -1;
