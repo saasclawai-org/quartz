@@ -49,14 +49,9 @@ body {
 }
 .quartz-nav-logo { color: var(--accent); text-decoration: none; font-weight: 700; font-size: 18px; flex-shrink: 0; }
 
-/* Desktop nav */
-.quartz-nav-links { display: flex; gap: 18px; flex-wrap: nowrap; align-items: center; }
-.quartz-nav-links a { color: var(--muted); text-decoration: none; font-size: 14px; transition: color 0.2s; white-space: nowrap; }
-.quartz-nav-links a:hover { color: var(--text); }
-
-/* Mobile hamburger */
+/* Nav links: dropdown via hamburger (all viewports) */
 .quartz-nav-toggle {
-    display: none;
+    display: block;
     background: none; border: none; cursor: pointer;
     padding: 8px; color: var(--text); font-size: 24px; line-height: 1;
 }
@@ -66,24 +61,22 @@ body {
 .quartz-nav-toggle.open span:nth-child(2) { opacity: 0; }
 .quartz-nav-toggle.open span:nth-child(3) { transform: rotate(-45deg) translate(5px, -5px); }
 
-@media (max-width: 900px) {
-    .quartz-nav-toggle { display: block; }
-    .quartz-nav-links {
-        display: none; flex-direction: column; gap: 0;
-        position: absolute; top: 100%; left: 0; right: 0;
-        background: rgba(10,10,15,0.98); backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        border-bottom: 1px solid var(--border);
-        padding: 0; max-height: 70vh; overflow-y: auto;
-    }
-    .quartz-nav-links.open { display: flex; }
-    .quartz-nav-links a {
-        padding: 14px 20px; border-bottom: 1px solid var(--border);
-        font-size: 15px;
-    }
-    .quartz-nav-links a:last-child { border-bottom: none; }
-    .quartz-nav-links a:hover { background: var(--card); }
+.quartz-nav-links {
+    display: none; flex-direction: column; gap: 0;
+    position: absolute; top: 100%; left: 0; right: 0;
+    background: rgba(10,10,15,0.98); backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+    padding: 0; max-height: 70vh; overflow-y: auto;
 }
+.quartz-nav-links.open { display: flex; }
+.quartz-nav-links a {
+    padding: 14px 20px; border-bottom: 1px solid var(--border);
+    font-size: 15px; color: var(--muted); text-decoration: none;
+    transition: color 0.2s, background 0.2s;
+}
+.quartz-nav-links a:last-child { border-bottom: none; }
+.quartz-nav-links a:hover { color: var(--text); background: var(--card); }
 
 /* ===== Buttons ===== */
 .btn {
