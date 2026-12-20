@@ -18,6 +18,8 @@ from urllib.parse import urlencode
 SEED = os.environ.get('QUARTZ_BEACON_URL', 'https://quartzchain.net/api/v1/nodes/register')
 NODE_DIR = os.environ.get('QUARTZ_NODE_DIR', '/opt/quartz-node')
 ROLE = os.environ.get('QUARTZ_ROLE', 'gateway')
+NODE_PORT = os.environ.get('QUARTZ_NODE_PORT', '21100')
+LOCAL = 'http://localhost:%s' % NODE_PORT
 
 id_path = os.path.join(NODE_DIR, 'node-id')
 try:
@@ -31,7 +33,7 @@ except OSError:
         pass  # read-only node dir — ephemeral id for this run
 
 try:
-    info = json.load(urllib.request.urlopen('http://localhost:21100/api/v1/info', timeout=10))
+    info = json.load(urllib.request.urlopen(LOCAL + '/api/v1/info', timeout=10))
     height = int(info.get('height', 0))
 except Exception:
     height = 0
@@ -39,7 +41,7 @@ except Exception:
 # Active miners served by THIS node (boards submitting through it) —
 # truncated addresses + hashrate, comma-separated for the query string.
 try:
-    act = json.load(urllib.request.urlopen('http://localhost:21100/api/v1/miners/active', timeout=10))
+    act = json.load(urllib.request.urlopen(LOCAL + '/api/v1/miners/active', timeout=10))
     ml = act.get('miners', []) if isinstance(act, dict) else []
     miners = ','.join((m.get('address', '')[:10] + ':' + str(m.get('hashrate', 0)))
                       for m in ml if m.get('address')
@@ -51,7 +53,7 @@ except Exception:
 # this node saw while accepting mesh-relayed finds. Capped to keep the GET
 # query modest; the graph draws them as dashed miner↔miner links.
 try:
-    me = json.load(urllib.request.urlopen('http://localhost:21100/api/v1/mesh/edges', timeout=10))
+    me = json.load(urllib.request.urlopen(LOCAL + '/api/v1/mesh/edges', timeout=10))
     el = me.get('edges', []) if isinstance(me, dict) else []
     edges = ','.join((e.get('relayer', '')[:10] + ':' + e.get('finder', '')[:10])
                      for e in el[:40]
