@@ -38,6 +38,12 @@
         .stat-card .value { font-size: 17px; font-weight: 700; margin-top: 4px; }
         .stat-card .value.accent { color: var(--accent); }
 
+        .net-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 20px; }
+        .net-card svg { width: 100%; height: auto; display: block; }
+        .net-meta { color: var(--muted); font-size: 11px; margin-top: 8px; display: flex; justify-content: space-between; align-items: center; }
+        .net-meta a { color: var(--accent); text-decoration: none; }
+        .net-meta .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:4px; vertical-align:middle; }
+
         .section-title { font-size: 16px; font-weight: 700; margin-bottom: 10px; }
 
         .block-list { display: flex; flex-direction: column; gap: 8px; }
@@ -122,6 +128,12 @@
             <div class="stat-card"><div class="label">Difficulty</div><div class="value" id="stat-diff">—</div></div>
             <div class="stat-card"><div class="label">Hashrate</div><div class="value" id="stat-hash">—</div><div class="sub" id="stat-hash-sub" style="font-size:0.72rem;color:#6b7280;margin-top:2px"></div></div>
             <div class="stat-card"><div class="label">Circulating</div><div class="value" id="stat-circ">—</div></div>
+        </div>
+
+        <div class="section-title">🕸 Network</div>
+        <div class="net-card">
+            <svg id="net-svg" viewBox="0 0 400 220" role="img" aria-label="Mini network graph"></svg>
+            <div class="net-meta"><span id="net-stats">loading…</span><a href="/network.html">Full graph →</a></div>
         </div>
 
         <div class="section-title">📦 Latest Blocks</div>
@@ -256,9 +268,56 @@
         }
 
         // Auto-refresh every 15 seconds
+        async function loadNetwork() {
+            try {
+                const data = await fetchJSON('/mesh/edges');
+                const edges = (data && data.edges) || [];
+                // collect addresses; seed is implicit center
+                const addrs = [];
+                const edgePairs = [];
+                for (const e of edges) {
+                    for (const a of [e.finder, e.relayer]) if (!addrs.includes(a)) addrs.push(a);
+                    edgePairs.push([e.finder, e.relayer, e.count || 1]);
+                }
+                const svg = document.getElementById('net-svg');
+                const cx = 200, cy = 110, R = 78;
+                const pos = { 'seed': [cx, cy] };
+                addrs.forEach((a, i) => {
+                    const ang = (i / Math.max(addrs.length, 1)) * 2 * Math.PI - Math.PI / 2;
+                    pos[a] = [cx + R * Math.cos(ang), cy + R * Math.sin(ang)];
+                });
+                const seedAddr = edges.find(e => e.finder && e.relayer && !addrs.includes(e.finder));
+                let out = '';
+                // edges (capped thickness by relay count)
+                for (const [f, r, c] of edgePairs) {
+                    const pf = pos[f] || pos['seed'], pr = pos[r] || pos['seed'];
+                    if (!pf || !pr) continue;
+                    out += `<line x1="${pf[0]}" y1="${pf[1]}" x2="${pr[0]}" y2="${pr[1]}" stroke="#2a3444" stroke-width="${Math.min(1 + c * 0.5, 3)}"/>`;
+                }
+                // edges to seed center
+                for (const a of addrs) {
+                    const pa = pos[a];
+                    out += `<line x1="${cx}" y1="${cy}" x2="${pa[0]}" y2="${pa[1]}" stroke="#1c2430" stroke-width="1"/>`;
+                }
+                // nodes
+                out += `<circle cx="${cx}" cy="${cy}" r="9" fill="#00d4aa"/>`;
+                out += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" font-size="7" font-weight="700" fill="#052">S</text>`;
+                for (const a of addrs) {
+                    const [x, y] = pos[a];
+                    out += `<circle cx="${x}" cy="${y}" r="6" fill="#9d4edd"/>`;
+                    out += `<text x="${x}" y="${y + 2.5}" text-anchor="middle" font-size="5.5" fill="#fff">${a.slice(0, 2)}</text>`;
+                }
+                svg.innerHTML = out;
+                document.getElementById('net-stats').innerHTML =
+                    `<span class="dot" style="background:#00d4aa"></span>seed · <span class="dot" style="background:#9d4edd"></span>${addrs.length} peers · ${edgePairs.length} relay paths`;
+            } catch (e) {
+                document.getElementById('net-stats').textContent = 'graph unavailable';
+            }
+        }
+
         async function refresh() {
             await loadNames();
-            await Promise.all([loadInfo(), loadBlocks()]);
+            await Promise.all([loadInfo(), loadBlocks(), loadNetwork()]);
         }
 
         refresh();
