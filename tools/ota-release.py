@@ -65,6 +65,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -508,6 +509,19 @@ def cmd_site(args):
     print(f"   local gateway:  http://127.0.0.1:8080/ipfs/{cid}/")
     print(f"   public gateway: https://ipfs.io/ipfs/{cid}/ (rate-limited)")
     print(f"   recorded: {rec}")
+    # Phase c: update DNSLink TXT so ipfs.quartzchain.net serves this release.
+    # Token is scoped to the quartzchain.net zone (Zone:Read/DNS:Edit/Cache Purge).
+    # Helper is root-only (reads /root/.secrets/cloudflare-quartz.ini), so invoked via sudo.
+    if getattr(args, 'skip_dnslink', False):
+        print('   dnslink: skipped (--skip-dnslink) — subdomain keeps previous CID')
+        return
+    try:
+        r = subprocess.run(['sudo', '/usr/local/bin/quartz-dnslink-update.sh', cid],
+                           capture_output=True, text=True, timeout=60)
+        out = (r.stdout + r.stderr).strip()
+        print(f"   dnslink: {out if out else 'updated'}")
+    except Exception as e:
+        print(f'   dnslink: WARNING — update failed ({e}); site published but TXT not moved')
 
 
 def main():
@@ -538,6 +552,8 @@ def main():
     s = sub.add_parser('site', help='mirror the site docroot to IPFS + pin (Phase a)')
     s.add_argument('--docroot', default='/srv/saasclaw/projects/quartz/repo',
                    help='site docroot to mirror')
+    s.add_argument('--skip-dnslink', action='store_true',
+                   help='skip the DNSLink TXT update (subdomain keeps previous CID)')
     s.set_defaults(func=cmd_site)
 
     args = ap.parse_args()
