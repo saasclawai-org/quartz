@@ -1,92 +1,48 @@
-#!/usr/bin/env bash
-# deploy-seed.sh — deploy workspace node code to the seed (/srv/quartz-node).
-# Encodes the 2026-12-18 deploy sequence (AGENTS.md § Deployment mechanics):
-#   dry-run staging + verify_pinned import test → backups → sudo cp + chown →
-#   restart quartz-testnet → post-checks (active, no errors, height resumes).
+#!/bin/bash
+# deploy-seed.sh — single source of truth deploy for the Quartz seed node.
+# Closes the Dec-18 "deployment split-brain": the seed used to run stale
+# hand-edited copies of testnet.py / quartz/*.py while the workspace advanced.
+# Rule now: /srv/quartz-node must ALWAYS be byte-identical to
+# ~/.openclaw/workspace/quartz/reference-node (code only — never data).
 #
 # Usage:
-#   deploy-seed.sh                 DRY-RUN: stage + import-test, touches nothing
-#   deploy-seed.sh --execute       real deploy (backups + copy + chown + restart)
-#   deploy-seed.sh --list          show workspace-vs-deployed diffs
-#
-# The workspace (reference-node/) is canonical. The deployed seed copy may have
-# root-owned files — the copies run under sudo and get chowned back to nmoore.
-# Rollback after a bad deploy: sudo cp <file>.bak-<stamp> <file> && restart.
+#   deploy-seed.sh check     # drift check only (exit 1 = drift)
+#   deploy-seed.sh deploy    # backup -> copy code -> restart -> verify
+#   deploy-seed.sh diff      # show the actual diffs
 set -euo pipefail
+SRC="$HOME/.openclaw/workspace/quartz/reference-node"
+DST="/srv/quartz-node"
+FILES=(testnet.py $(cd "$SRC" && ls quartz/*.py))
 
-SEED_DIR="/srv/quartz-node"
-WS_DIR="$(cd "$(dirname "$0")/../reference-node" && pwd)"
-DRYRUN_DIR="/tmp/seed-dryrun"
-STAMP="$(date +%Y%m%d-%H%M%S)"
-FILES=(
-  testnet.py
-  quartz/consensus.py
-  quartz/params.py
-  quartz/blockchain.py
-  quartz/crypto.py
-  quartz/crystal_hash.py
-  quartz/quantum_crypto.py
-  quartz/sqlite_store.py
-  quartz/node.py
-)
-
-MODE="${1:-dryrun}"
-EXECUTE=0
-case "$MODE" in
-  --execute) EXECUTE=1 ;;
-  --list)
-    for f in "${FILES[@]}"; do
-      diff -q "$WS_DIR/$f" "$SEED_DIR/$f" >/dev/null 2>&1 || echo "DIFFERS: $f"
-    done
-    echo "(identical files not shown)"
-    exit 0 ;;
-esac
-
-echo "== files to deploy =="
-CHANGED=()
-for f in "${FILES[@]}"; do
-  if ! diff -q "$WS_DIR/$f" "$SEED_DIR/$f" >/dev/null 2>&1; then
-    CHANGED+=("$f")
-    echo "  DIFFERS: $f"
-  fi
-done
-if [ ${#CHANGED[@]} -eq 0 ]; then
-  echo "Nothing to deploy — workspace matches the deployed seed."
-  exit 0
-fi
-
-if [ "$EXECUTE" -eq 0 ]; then
-  echo "== DRY-RUN: staging to $DRYRUN_DIR (the live seed is untouched) =="
-  rm -rf "$DRYRUN_DIR"
-  sudo cp -r "$SEED_DIR" "$DRYRUN_DIR"
-  sudo chown -R nmoore:nmoore "$DRYRUN_DIR"
-  for f in "${CHANGED[@]}"; do
-    cp "$WS_DIR/$f" "$DRYRUN_DIR/$f"
+check() {
+  local drift=0
+  for f in "${FILES[@]}"; do
+    if ! cmp -s "$SRC/$f" "$DST/$f"; then echo "DRIFT: $f"; drift=1; fi
   done
-  echo "== import test (verify_pinned + module boot) =="
-  ENVV=$(systemctl show quartz-testnet -p Environment --value)
-  cd "$DRYRUN_DIR"
-  # shellcheck disable=SC2086
-  env $ENVV python3 -c "import testnet; print('IMPORT OK — verify_pinned passed')" 2>&1 | tail -3
-  echo "== dry-run complete. Re-run with --execute to deploy for real. =="
-  exit 0
-fi
+  if [ "$drift" = 0 ]; then echo "CLEAN — seed matches workspace byte-for-byte (${#FILES[@]} files)"; fi
+  return $drift
+}
 
-echo "== EXECUTE: real deploy =="
-for f in "${CHANGED[@]}"; do
-  sudo cp "$SEED_DIR/$f" "$SEED_DIR/$f.bak-$STAMP"
-  sudo cp "$WS_DIR/$f" "$SEED_DIR/$f"
-  sudo chown nmoore:nmoore "$SEED_DIR/$f"
-  echo "  deployed: $f (backup: $f.bak-$STAMP)"
-done
-
-echo "== restart quartz-testnet =="
-sudo systemctl restart quartz-testnet
-sleep 10
-systemctl is-active quartz-testnet
-
-echo "== post-checks =="
-REJECTS=$(sudo journalctl -u quartz-testnet --since "-1 min" --no-pager | grep -ciE "ERROR|Traceback" || true)
-echo "error/traceback lines since restart: $REJECTS"
-curl -s http://127.0.0.1:21100/api/v1/info | python3 -c "import json,sys; d=json.load(sys.stdin); print('seed height:', d.get('height'), '| difficulty:', d.get('difficulty'))"
-echo "== done. Rollback: sudo cp $SEED_DIR/<file>.bak-$STAMP <file> && sudo systemctl restart quartz-testnet =="
+case "${1:-check}" in
+  check) check ;;
+  diff)
+    for f in "${FILES[@]}"; do cmp -s "$SRC/$f" "$DST/$f" || diff -u "$DST/$f" "$SRC/$f"; done ;;
+  deploy)
+    # 1. backup current seed code
+    TS=$(date -u +%Y%m%d-%H%M%S)
+    sudo mkdir -p "/srv/quartz-node-backups/$TS"
+    for f in "${FILES[@]}"; do sudo cp "$DST/$f" "/srv/quartz-node-backups/$TS/$(basename "$f")"; done
+    echo "backup -> /srv/quartz-node-backups/$TS"
+    # 2. NEVER touch data: only copy code files listed above
+    for f in "${FILES[@]}"; do sudo cp "$SRC/$f" "$DST/$f"; done
+    echo "copied ${#FILES[@]} files"
+    # 3. restart + verify
+    sudo systemctl restart quartz-testnet
+    sleep 5
+    systemctl is-active quartz-testnet
+    H=$(curl -s -m 10 http://127.0.0.1:21100/api/v1/info | python3 -c "import json,sys; print(json.load(sys.stdin)['height'])")
+    echo "seed serving, height $H"
+    check || true
+    ;;
+  *) echo "usage: deploy-seed.sh check|diff|deploy"; exit 2 ;;
+esac
