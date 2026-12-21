@@ -342,9 +342,18 @@ def calib_target_bits(chain, miner_addr, default_bits):
     ent = _calib_state(chain).get(key)
     if ent is None or ent['solved'] < 1:
         return default_bits, None
+    # 2026-12-21: age the EMA at READ time. The old code only decayed the
+    # rate inside _calib_update_rate (on landed solves), so a miner with a
+    # stale/inflated rate (e.g. one near-zero solve window) that then stops
+    # winning was locked out forever: hard bits -> no wins -> no decay.
+    # Decay is computed from the last-solve timestamp and NEVER stored, so
+    # repeated reads can't over-decay. A quiet miner drifts back toward the
+    # aggregate default (floor default-4) within a few halflives and the
+    # next honest solve re-measures its rate.
+    eff_rate = ent['rate'] * (0.5 ** ((time.time() - ent['ts']) / CALIB_HALFLIFE_S))
     n_act = max(2, chain._active_miner_count())
     t_miner = TESTNET_BLOCK_TIME * n_act
-    want = int(round(math.log2(max(ent['rate'], 0.1) * t_miner)))
+    want = int(round(math.log2(max(eff_rate, 0.1) * t_miner)))
     want = max(default_bits + CALIB_DELTA_FLOOR,
                min(default_bits + CALIB_DELTA_CEIL, want))
     last = ent.get('last_served')
