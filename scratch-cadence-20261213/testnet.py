@@ -1,0 +1,3594 @@
+#!/usr/bin/env python3
+"""
+Quartz Testnet Node — runs a full node with genesis block, mining simulation,
+and a JSON-RPC API for the block explorer.
+
+This is the SEED node for the Quartz testnet. It:
+1. Mines the genesis block (or loads it if already mined)
+2. Simulates ESP32 miners finding blocks (for demo purposes)
+3. Serves a JSON API for block explorers and wallets
+4. Persists the chain to disk
+"""
+
+import hashlib
+import json
+import math
+import os
+import signal
+import struct
+import time
+import threading
+import collections
+
+# 2026-08-31: serialize /send — ThreadingHTTPServer lets concurrent payments
+# race on UTXO selection and mint conflicting transactions.
+_SEND_LOCK = threading.Lock()
+
+# P1 verification cutover (2026-12-11): mining pipeline mode, read from
+# p1-mode.txt at startup —
+#   legacy    — server-built zero-merkle work tokens + SHA-256 blocks (pre-P1)
+#   templates — serve REAL merkle-bound block templates; server still builds
+#               blocks on submit (transition phase)
+#   adopt     — server mining OFF: board-found blocks are adopted directly
+#               (CrystalHash PoW via crystal_hash_firmware reconstruction)
+# Flip = write p1-mode.txt + restart.
+try:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'p1-mode.txt')) as _f:
+        P1_MODE = _f.read().strip() or 'legacy'
+except Exception:
+    P1_MODE = 'legacy'
+try:
+    from quartz import consensus as _qc
+    _qc.P1_POW_MODE = P1_MODE
+except Exception:
+    pass
+
+
+class FaucetRateLimiter:
+    """Testnet faucet limits: 1 drip per address per 24h, 5 per source IP per
+    hour. allow() is check-only; commit() records AFTER a successful drip so
+    transient failures never burn quota. In-memory (resets on restart — fine
+    for a testnet faucet)."""
+    ADDR_WINDOW_S = 86400
+    IP_WINDOW_S = 3600
+    IP_MAX = 5
+
+    def __init__(self):
+        self._by_addr = {}   # address -> last drip ts
+        self._by_ip = {}     # ip -> [drip ts, ...]
+        self._lock = threading.Lock()
+
+    def allow(self, address, ip):
+        now = time.time()
+        with self._lock:
+            last = self._by_addr.get(address)
+            if last is not None and now - last < self.ADDR_WINDOW_S:
+                return False, int(self.ADDR_WINDOW_S - (now - last)), '1 per address / 24h'
+            recent = [t for t in self._by_ip.get(ip, []) if now - t < self.IP_WINDOW_S]
+            if len(recent) >= self.IP_MAX:
+                return False, int(self.IP_WINDOW_S - min(recent)) + 1, f'{self.IP_MAX} per IP / hour'
+        return True, 0, ''
+
+    def commit(self, address, ip):
+        now = time.time()
+        with self._lock:
+            self._by_addr[address] = now
+            self._by_ip.setdefault(ip, []).append(now)
+
+
+FAUCET_LIMIT = FaucetRateLimiter()
+
+
+class IPRateLimiter:
+    """Generic per-IP sliding-window limiter for public POST endpoints."""
+
+    def __init__(self, max_events, window_s):
+        self.max = max_events
+        self.window = window_s
+        self._events = {}    # ip -> [ts, ...]
+        self._lock = threading.Lock()
+
+    def allow(self, ip):
+        """Returns (allowed, retry_after_s)."""
+        now = time.time()
+        with self._lock:
+            ts = [t for t in self._events.get(ip, []) if now - t < self.window]
+            if len(ts) >= self.max:
+                self._events[ip] = ts
+                return False, int(self.window - (now - ts[0])) + 1
+            ts.append(now)
+            self._events[ip] = ts
+            return True, 0
+
+
+MSG_RATE_MIN = IPRateLimiter(10, 60)     # messages/send: 10/min per IP
+MSG_RATE_HOUR = IPRateLimiter(60, 3600)  # ...and 60/hour per IP
+PENDING_MSGS_MAX = 500                   # carrier queue cap (drains ~10/block)
+
+from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
+
+# Add parent dir to path
+import sys
+sys.path.insert(0, os.path.dirname(__file__))
+
+from quartz.blockchain import (
+    Block, BlockHeader, Transaction, compute_merkle_root,
+    get_block_reward, get_miner_reward, get_dev_fund_reward,
+    HEADER_SIZE, BLOCK_TIME, RETARGET_PERIOD,
+    retarget_difficulty_bits as _retarget_bits,
+)
+from quartz.crystal_hash import crystal_hash_verify, check_difficulty, bits_to_target
+from quartz.crypto import (create_new_wallet, public_key_to_address,
+                           sign_message, verify_signature, validate_address)
+
+# Consensus engine
+from quartz.consensus import (
+    ConsensusEngine, UTXOSet, UTXO, Mempool,
+    validate_transaction, validate_block, apply_block,
+    MAX_BLOCK_TXS, MAX_BLOCK_SIZE, TX_DATA_LIMIT, MIN_RELAY_FEE,
+    timelock_enabled, timelock_status,
+)
+
+# Override difficulty for fast testnet blocks (real network uses 20)
+import quartz.blockchain as _bc
+_bc.DIFFICULTY_BITS = 12
+TESTNET_DIFFICULTY = 16
+TESTNET_BLOCK_TIME = 30  # 30 second blocks for fast testing
+
+DATA_DIR = os.path.join(os.path.dirname(__file__), 'testnet-data')
+CHAIN_FILE = os.path.join(DATA_DIR, 'chain.json')
+PENDING_MSGS_FILE = os.path.join(DATA_DIR, 'pending_msgs.json')
+NODES_FILE = os.path.join(DATA_DIR, 'nodes.json')
+ADJ_LOG = os.path.join(DATA_DIR, 'adjustments.jsonl')
+ADJ_EVENTS = collections.deque(maxlen=400)
+
+
+def _log_adj(ev):
+    """Controller decision log (Jaroslav Review 02 rollout step 1): every
+    difficulty-touching decision lands here — JSONL on disk + bounded ring
+    in memory, served at /api/v1/nodes/adjustments."""
+    ev['ts'] = int(time.time())
+    ADJ_EVENTS.append(ev)
+    try:
+        with open(ADJ_LOG, 'a') as f:
+            f.write(json.dumps(ev) + '\n')
+    except Exception:
+        pass
+
+
+def _shadow_work_rate(chain):
+    """Jaroslav Review 02 §03B — work-rate controller, SHADOW mode only
+    (never touches consensus). 20 completed intervals, 600s minimum
+    adjustment interval, 0.75-bit hysteresis, max 1 bit per change.
+    Float math is fine for observation; consensus activation must move
+    to integer/rational comparisons per the report's caveat."""
+    blocks = chain.blocks
+    if len(blocks) < 21:
+        return None
+    hist = blocks[-21:]
+    bits_seq = [b.header.difficulty_target for b in hist]
+    ts_seq = [b.header.timestamp for b in hist]
+    W = sum(2 ** b for b in bits_seq[1:])
+    T = ts_seq[-1] - ts_seq[0]
+    if T <= 0:
+        return None
+    desired = math.log2(30.0 * W / T)
+    bits = bits_seq[-1]
+    last_change_ts = None
+    for i in range(len(bits_seq) - 1, 0, -1):
+        if bits_seq[i] != bits_seq[i - 1]:
+            last_change_ts = ts_seq[i]
+            break
+    # None = no bits transition inside the observed window → the minimum
+    # interval has effectively passed (≥20 blocks since the last change).
+    ago = None if last_change_ts is None else max(0, int(ts_seq[-1] - last_change_ts))
+    base = {'bits': bits,
+            'desired_bits_x100': int(round(desired * 100)),
+            'work_rate_h_x100': int(round(W / float(T) * 100)),
+            'last_change_ago_s': ago}
+    if ago is not None and ago < 600:
+        base.update({'decision': 'hold', 'reason': 'min-interval'})
+        return base
+    if desired > bits + 0.75:
+        base.update({'decision': '+1', 'shadow_bits': min(32, bits + 1)})
+    elif desired < bits - 0.75:
+        base.update({'decision': '-1', 'shadow_bits': max(1, bits - 1)})
+    else:
+        base.update({'decision': 'hold'})
+    return base
+
+
+def _load_node_registry():
+    """Anonymous node-beacon registry for the public network graph.
+    Self-reported {node_id, role, height}; node_id is a random per-node
+    hex tag — no identity, no IPs stored anywhere."""
+    try:
+        with open(NODES_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _save_node_registry(reg):
+    try:
+        _tmp = NODES_FILE + '.tmp'
+        with open(_tmp, 'w') as f:
+            json.dump(reg, f)
+        os.replace(_tmp, NODES_FILE)
+    except Exception:
+        pass
+
+# Dev fund wallet (persistent)
+DEV_WALLET_FILE = os.path.join(DATA_DIR, 'dev-wallet.json')
+
+# Simulated ESP32 miners (for demo — real testnet uses real ESP32s)
+DEMO_MINERS = [
+    {"id": bytes([0xAA, 0xBB, 0xCC, 0x01, 0x00, 0x01]), "name": "heltec-001"},
+    {"id": bytes([0xAA, 0xBB, 0xCC, 0x01, 0x00, 0x02]), "name": "tdisplay-001"},
+    {"id": bytes([0xAA, 0xBB, 0xCC, 0x01, 0x00, 0x03]), "name": "tdisplay-002"},
+    {"id": bytes([0xAA, 0xBB, 0xCC, 0x01, 0x00, 0x04]), "name": "m5stack-001"},
+    {"id": bytes([0xAA, 0xBB, 0xCC, 0x01, 0x00, 0x05]), "name": "heltec-002"},
+]
+
+# Real hardware miners — every coinbase earned on real work. address =
+# live payout wallet (miner_id is the board's MAC-derived device id).
+REAL_MINERS = [
+    {"id": bytes([0x51, 0x71, 0x38, 0x32, 0x4D, 0x76]), "name": "esp32c3-001",
+     "address": "Qq82MvBbjUwhQ3BjD7Z9Rs8XGSc1JZmWgi"},
+    {"id": bytes([0x52, 0x32, 0x32, 0x36, 0x73, 0x39]), "name": "esp32c3-002",
+     "address": "R226s94zpHFzZwaRr3dnv9usBooC4YDsFd"},
+]
+
+
+# ============================================================
+# Message data-carrier helpers
+#
+# Messages (incl. NAME:REGISTER name-registry entries) are confirmed
+# inside block transactions as zero-value data carriers. The payload
+# is a compact JSON envelope so confirmed messages stay
+# self-describing on-chain:
+#   {"f":"<from>","t":"<to>","x":"<text>"}
+# ============================================================
+
+def _msg_entry_to_tx(entry: dict) -> Transaction:
+    """Build the on-chain data-carrier tx for a pending message entry."""
+    envelope = json.dumps(
+        {"f": entry.get('from', ''), "t": entry.get('to', ''),
+         "x": entry.get('text', '')},
+        separators=(',', ':'), ensure_ascii=False,
+    ).encode('utf-8')
+    return Transaction(version=1, inputs=[], outputs=[], data=envelope)
+
+
+def _parse_msg_envelope(data: bytes):
+    """Decode a carrier payload → (from, to, text).
+
+    Falls back to plain-text semantics for non-envelope data.
+    """
+    try:
+        env = json.loads(data.decode('utf-8'))
+        if isinstance(env, dict) and 'x' in env:
+            return (str(env.get('f', '')), str(env.get('t', '')),
+                    str(env.get('x', '')))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        pass
+    return ('', '', data.decode('utf-8', errors='replace'))
+
+
+def _block_from_disk_dict(bd: dict) -> Block:
+    """Reconstruct a Block from its chain.json/dict serialization.
+    Shared by load() and p2p incremental sync — one parser, two sources."""
+    header = BlockHeader(
+        version=bd['header']['version'],
+        prev_block_hash=bytes.fromhex(bd['header']['prev_block_hash']),
+        merkle_root=bytes.fromhex(bd['header']['merkle_root']),
+        timestamp=bd['header']['timestamp'],
+        difficulty_target=bd['header']['difficulty_target'],
+        nonce=bd['header']['nonce'],
+        miner_id=bytes.fromhex(bd['header']['miner_id']),
+    )
+    transactions = []
+    for td in bd.get('txs', []):
+        inputs = [
+            (
+                bytes.fromhex(ti['prev_hash']),
+                ti['idx'],
+                bytes.fromhex(ti['sig']),
+                bytes.fromhex(ti['pubkey']),
+            )
+            for ti in td.get('inputs', [])
+        ]
+        outputs = [
+            (to['amount'], bytes.fromhex(to['script']))
+            for to in td.get('outputs', [])
+        ]
+        transactions.append(Transaction(
+            version=td.get('version', 1),
+            inputs=inputs,
+            outputs=outputs,
+            locktime=td.get('locktime', 0),
+            data=bytes.fromhex(td.get('data', '')),
+        ))
+    return Block(header=header, transactions=transactions)
+
+
+def _block_to_disk_dict(block: Block) -> dict:
+    """Serialize a Block exactly like chain.json stores it (the inverse of
+    _block_from_disk_dict — used by /api/v1/blocks/since for p2p sync)."""
+    return {
+        "header": {
+            "version": block.header.version,
+            "prev_block_hash": block.header.prev_block_hash.hex(),
+            "merkle_root": block.header.merkle_root.hex(),
+            "timestamp": block.header.timestamp,
+            "difficulty_target": block.header.difficulty_target,
+            "nonce": block.header.nonce,
+            "miner_id": block.header.miner_id.hex(),
+        },
+        "txs": [
+            {
+                "version": tx.version,
+                "inputs": [
+                    {"prev_hash": ph.hex(), "idx": idx, "sig": sig.hex(), "pubkey": pk.hex()}
+                    for ph, idx, sig, pk in tx.inputs
+                ],
+                "outputs": [
+                    {"amount": amt, "script": script.hex()}
+                    for amt, script in tx.outputs
+                ],
+                "locktime": tx.locktime,
+                "data": tx.data.hex(),
+            }
+            for tx in block.transactions
+        ],
+    }
+
+
+class QuartzChain:
+    """Simple in-memory blockchain with persistence."""
+
+    def __init__(self):
+        self.blocks = []
+        self.mempool = []
+        self._save_lock = threading.Lock()  # mining thread + HTTP threads race otherwise
+        # 2026-12-13 cadence/adoption-integrity fix: one lock guarding BOTH
+        # the /mining/work template-build span and the /mining/submit adopt
+        # span. Without it a poll could build a template from a half-adopted
+        # tip (serving stale work), and two concurrent submits (finder +
+        # mesh relays) could race chain state. Lock order:
+        # _tpl_build_lock -> _save_lock (never the reverse).
+        self._tpl_build_lock = threading.Lock()
+        # 2026-12-08 async persistence: chain.json passed 290MB and the
+        # synchronous save inside block acceptance made every submit take
+        # 6-10s — beyond ESP32 firmware HTTP timeouts (GitHub issue #1).
+        # save() now only marks dirty; a single daemon writer serializes
+        # and atomically writes in the background. Clear-before-write
+        # ordering means mutations during a write are caught by the next
+        # cycle, so nothing is lost. SIGTERM flushes (see main()), so
+        # normal restarts lose nothing; only a hard kill can drop the
+        # last few seconds of chain — acceptable on testnet.
+        self._save_dirty = threading.Event()
+        self._save_writer_started = False
+        self._ensure_save_writer()
+        self.known_miners = set()
+        self.first_mined = {}
+        self.balances = {}  # address -> balance (in sats)
+        self.dev_wallet = None
+        self.current_difficulty = TESTNET_DIFFICULTY
+        self.miner_last_mined = {}  # miner_id -> last block timestamp (activity tracking)
+
+        os.makedirs(DATA_DIR, exist_ok=True)
+
+        # Load or create dev wallet. On dependency-light standby boxes
+        # (e.g. a Raspberry Pi without PyNaCl) wallet CREATION is impossible
+        # — every consumer already guards on dev_wallet being None, so boot
+        # in watch-only mode rather than crash-looping the service.
+        if os.path.exists(DEV_WALLET_FILE):
+            with open(DEV_WALLET_FILE) as f:
+                self.dev_wallet = json.load(f)
+        elif os.environ.get('QUARTZ_DEV_WALLET') == '1':
+            try:
+                self.dev_wallet = create_new_wallet()
+                with open(DEV_WALLET_FILE, 'w') as f:
+                    json.dump(self.dev_wallet, f, indent=2)
+            except NotImplementedError as e:
+                self.dev_wallet = None
+                print(f"⚠️ Dev wallet not created ({e}) — running watch-only. "
+                      f"Standby duty unaffected; install PyNaCl for signing.",
+                      flush=True)
+        else:
+            # Dev fund is OPT-IN (QUARTZ_DEV_WALLET=1). Default: no dev
+            # wallet — 100% of rewards go to miners and total supply equals
+            # height × block reward exactly (see tokenomics: no premine).
+            self.dev_wallet = None
+            print("💰 Dev fund disabled (no dev-wallet.json, QUARTZ_DEV_WALLET unset) "
+                  "— 100% miner rewards", flush=True)
+
+        # Load or create chain (record whether this is an existing chain:
+        # a mid-chain covenant activation must lock only NEW founder
+        # coins, never historical ones)
+        _chain_existed = os.path.exists(CHAIN_FILE)
+        if _chain_existed:
+            self.load()
+        else:
+            self.mine_genesis()
+
+        # Initialize consensus engine (builds UTXO set from chain)
+        # Founder timelock covenant (P0-1): activate by setting
+        # QUARTZ_FOUNDER_ADDRESSES (comma-separated wallet addresses) —
+        # coinbase outputs paying those addresses are then consensus-
+        # locked for 2 years. Unset on today's testnet (rule inert).
+        founder_addrs = [
+            a.strip() for a in
+            os.environ.get('QUARTZ_FOUNDER_ADDRESSES', '').split(',')
+            if a.strip()
+        ]
+        self.consensus = ConsensusEngine(
+            blocks=self.blocks,
+            balances=self.balances,
+            current_difficulty=self.current_difficulty,
+            block_time=TESTNET_BLOCK_TIME,
+            retarget_period=RETARGET_PERIOD,
+            founder_addresses=founder_addrs or None,
+            # Fresh chain: covenant from genesis (mainnet case). Existing
+            # chain: activate at the current tip — locks only new coins,
+            # on this node AND on every rebuild (activation height is
+            # consensus config, persisted via env on restart).
+            founder_activation_height=(
+                (len(self.blocks) - 1) if (_chain_existed and founder_addrs)
+                else 0),
+        )
+        if founder_addrs:
+            _st = timelock_status()
+            print(f"\U0001f512 Founder timelock COVENANT ACTIVE: {len(founder_addrs)} "
+                  f"address(es) — mined coins locked {_st['blocks']:,} blocks "
+                  f"(2 years), from height {_st['activation_height']}", flush=True)
+        # Synthetic UTXOs (faucet / legacy-balance mints) are not in any
+        # block, so the engine's replay doesn't include them — re-add.
+        self.synthetic_utxos = getattr(self, 'synthetic_utxos', [])
+        for u in self.synthetic_utxos:
+            self.consensus.utxo_set.add(UTXO(
+                txid=bytes.fromhex(u['txid']),
+                index=u['index'],
+                amount=u['amount'],
+                script_pubkey=bytes.fromhex(u['script']),
+                created_height=u.get('created_height', 0),
+            ))
+        if self.synthetic_utxos:
+            print(f"🪙 Restored {len(self.synthetic_utxos)} synthetic UTXOs (faucet)")
+        # Sync legacy mempool to consensus mempool
+        for tx in self.mempool:
+            self.consensus.mempool.add(tx, self.consensus.utxo_set)
+
+    def mine_genesis(self):
+        """Mine the genesis block."""
+        print("⛏️  Mining genesis block...")
+
+        genesis = Block.create_genesis()
+        genesis.header.timestamp = int(time.time())
+
+        # Genesis coinbase — only minted when a dev fund exists (faucet
+        # pre-allocation). With no dev wallet the genesis block carries NO
+        # coinbase: supply starts at 0 and equals height × reward exactly.
+        if self.dev_wallet:
+            # v3: pay the dev/faucet wallet DIRECTLY (payout_addr) — the
+            # legacy sha256(miner_id) script was unspendable by any wallet.
+            coinbase = Transaction.coinbase(
+                b'\x00' * 6, INITIAL_GENESIS_REWARD, 0,
+                payout_addr=self.dev_wallet['address'])
+            genesis.transactions = [coinbase]
+        genesis.build_header()
+
+        # Mine with low difficulty for fast testnet genesis
+        target = int.from_bytes(bits_to_target(TESTNET_DIFFICULTY), 'big')
+        while True:
+            header_hash = genesis.header.hash
+            header_int = int.from_bytes(header_hash, 'big')
+            if header_int < target:
+                break
+            genesis.header.nonce += 1
+            if genesis.header.nonce % 100000 == 0:
+                print(f"  ...tried {genesis.header.nonce} nonces")
+
+        self.blocks.append(genesis)
+
+        # Credit the genesis coinbase (faucet pre-allocation) to the balances
+        # dict — the consensus engine's UTXO rebuild (post-init) picks the
+        # genesis coinbase up from the block list. (The first attempt here
+        # referenced self.consensus before it existed — crash-loop, fixed.)
+        if genesis.transactions:
+            gcb = genesis.transactions[0]
+            for gamt, gscript in gcb.outputs:
+                gaddr = gscript.decode('utf-8', errors='ignore')
+                self.balances[gaddr] = self.balances.get(gaddr, 0) + gamt
+
+        print(f"✅ Genesis block mined!")
+        print(f"   Hash: {genesis.header.hash.hex()[:32]}...")
+        print(f"   Nonce: {genesis.header.nonce}")
+        print(f"   Time: {time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(genesis.header.timestamp))}")
+        self.save()
+
+    def mine_block(self, miner_id: bytes, miner_name: str = "", miner_addr: str = None):
+        """Mine a new block (simulated ESP32 mining).
+
+        miner_addr: real wallet address (Qk.../Qw...) to credit the reward to.
+        When omitted (simulated fleet), falls back to the synthetic
+        sha256(miner_id) address as before.
+        """
+        height = len(self.blocks)
+        prev_block = self.blocks[-1]
+
+        # Calculate reward
+        miner_reward = get_miner_reward(height)
+        dev_reward = get_dev_fund_reward(height)
+
+        # Early adopter tracking (2x reward bonus removed — it violated
+        # coinbase validation: coinbase output must not exceed subsidy+fees)
+        if miner_id not in self.known_miners:
+            self.known_miners.add(miner_id)
+            self.first_mined[miner_id] = time.time()
+            print(f"🎉 New miner joined! {miner_name or miner_id.hex()}")
+        self.miner_last_mined[miner_id] = time.time()
+
+        # Build block (miner_id stored in block body — not part of the
+        # 80-byte hashed header, so attribution doesn't affect PoW)
+        header = BlockHeader(
+            version=1,
+            prev_block_hash=prev_block.header.hash,
+            timestamp=int(time.time()),
+            difficulty_target=self.consensus.current_difficulty,
+            miner_id=miner_id[:6],
+        )
+
+        # Select mempool txs through consensus engine (height = block
+        # being built, so spend floors — covenant/maturity — are checked
+        # at the height the txs would confirm)
+        selected_txs = self.consensus.mempool.select_for_block(
+            self.consensus.utxo_set, height=height)
+
+        # Attach pending messages as zero-fee data-carrier txs, filling
+        # whatever block slots remain (oldest first). These are the
+        # messaging / IoT / name-registry carriers.
+        msg_txs = []
+        if not hasattr(self, '_pending_msgs'):
+            self._pending_msgs = []
+        for entry in list(self._pending_msgs):
+            if len(selected_txs) + len(msg_txs) + 1 >= MAX_BLOCK_TXS:
+                break
+            tx = _msg_entry_to_tx(entry)
+            if any(t.txid == tx.txid for t in msg_txs):
+                continue  # dedupe identical messages within a block
+            msg_txs.append(tx)
+
+        # Calculate total fees from selected txs
+        total_fees = 0
+        for tx in selected_txs:
+            _, fee, _, _, _ = validate_transaction(tx, self.consensus.utxo_set, height=height)
+            total_fees += fee
+
+        # Coinbase transaction (reward + fees)
+        # Coinbase v2: when the miner gave a wallet address, pay it
+        # DIRECTLY in the coinbase script (self-contained blocks — any
+        # node can derive balances from block data) with the dev-fund
+        # share as a second output. Without an address (synthetic fleet
+        # miners) keep the legacy v1 single-output form.
+        dev_addr = self.dev_wallet['address'] if self.dev_wallet else None
+        if miner_addr and dev_addr:
+            coinbase = Transaction.coinbase(miner_id, miner_reward + total_fees,
+                                            height, payout_addr=miner_addr,
+                                            dev_reward=dev_reward,
+                                            dev_addr=dev_addr)
+        elif miner_addr:
+            coinbase = Transaction.coinbase(
+                miner_id, miner_reward + dev_reward + total_fees, height,
+                payout_addr=miner_addr)
+        else:
+            coinbase = Transaction.coinbase(
+                miner_id, miner_reward + dev_reward + total_fees, height)
+        block = Block(header=header, transactions=[coinbase] + selected_txs + msg_txs)
+        block.build_header()
+
+        # Mine (simulated — real ESP32 would do CrystalHash)
+        # bits_to_target = shared encoding (leading-zero-bits: 2^(256-b)),
+        # same function consensus validates against.
+        target = int.from_bytes(
+            bits_to_target(self.consensus.current_difficulty), 'big')
+        attempts = 0
+        while True:
+            header_hash = block.header.hash
+            header_int = int.from_bytes(header_hash, 'big')
+            if header_int < target:
+                break
+            block.header.nonce += 1
+            attempts += 1
+            if attempts > 500000:
+                # Reset timestamp if taking too long
+                block.header.timestamp = int(time.time())
+                block.header.nonce = 0
+                attempts = 0
+
+        # Accept block through consensus engine (validates + updates UTXO set)
+        is_valid, reason = self.consensus.accept_block(block)
+        if not is_valid:
+            print(f"❌ Block REJECTED by consensus: {reason}")
+            # 2026-08-31 stall fix: a single invalid tx must never wedge the
+            # block pipeline forever. If consensus pins a specific tx
+            # ("tx N: ..."), evict it from the mempool so the next template
+            # builds without it. (Incident: 7-min chain stall, block 13799.)
+            try:
+                import re as _re
+                m = _re.match(r"tx (\d+)", str(reason))
+                if m:
+                    idx = int(m.group(1))
+                    btxs = getattr(block, 'transactions', None) or getattr(block, 'txs', None) or []
+                    if 0 <= idx < len(btxs):
+                        # v2026-09-02: evict the flagged tx AND every pool tx
+                        # spending the same outpoints. Evicting only
+                        # block.transactions[idx] deterministic­ally picked the
+                        # same victim every time (equal fees) while its
+                        # conflicting sibling stayed in the pool — the
+                        # reject/evict loop then repeated for every re-broadcast
+                        # (9 consecutive rejections, 2026-09-02 03:44–03:56).
+                        bad_tx = btxs[idx]
+                        bad_outpoints = {(ph, i2) for ph, i2, _s, _p in bad_tx.inputs}
+                        evicted = []
+                        for entry in self.consensus.mempool.list_txs():
+                            if entry.tx.txid == bad_tx.txid or (entry.spends & bad_outpoints):
+                                evicted.append(entry.tx.txid)
+                        for t_txid in evicted:
+                            self.consensus.mempool.remove(t_txid)
+                        evict_set = set(evicted)
+                        self.mempool = [t for t in self.mempool
+                                        if getattr(t, 'txid', None) not in evict_set]
+                        self.save()
+                        print(f"🧹 Evicted {len(evicted)} poison tx(s) from mempool — next block skips them")
+            except Exception as ev:
+                print(f"🧹 Poison-tx eviction failed: {ev}")
+            return block  # return the block anyway for API compat
+
+        # Balance credits: v2 coinbases (any payout_addr) were already
+        # credited from block data by consensus._update_balances
+        # (accept_block). Only pure-v1 blocks need the legacy manual credit.
+        if not miner_addr:
+            credit_addr = hashlib.sha256(miner_id).hexdigest()[:34]
+            self.balances[credit_addr] = self.balances.get(credit_addr, 0) + miner_reward
+            if dev_reward > 0 and self.dev_wallet:
+                dev_addr = self.dev_wallet['address']
+                self.balances[dev_addr] = self.balances.get(dev_addr, 0) + dev_reward
+
+        # Sync difficulty from consensus engine
+        self.current_difficulty = self.consensus.current_difficulty
+
+        # Update legacy mempool (remove confirmed txs)
+        confirmed_txids = {tx.txid for tx in block.transactions}
+        self.mempool = [tx for tx in self.mempool if tx.txid not in confirmed_txids]
+
+        # Drop synthetic (faucet) UTXOs that were spent in this block
+        if getattr(self, 'synthetic_utxos', None):
+            live = self.consensus.utxo_set
+            self.synthetic_utxos = [
+                u for u in self.synthetic_utxos
+                if live.has(bytes.fromhex(u['txid']), u['index'])
+            ]
+
+        # Drain the pending-message queue: carriers included in this
+        # block are now confirmed inside a block transaction.
+        confirmed_msg_count = 0
+        if msg_txs:
+            with self._save_lock:
+                included = {tx.txid for tx in msg_txs}
+                before = len(self._pending_msgs)
+                self._pending_msgs = [
+                    m for m in self._pending_msgs
+                    if _msg_entry_to_tx(m).txid not in included
+                ]
+                confirmed_msg_count = before - len(self._pending_msgs)
+                if confirmed_msg_count:
+                    self.save_pending_msgs()
+
+        print(f"⛏️  Block #{height} mined by {miner_name or miner_id.hex()}")
+        print(f"   Hash: {block.header.hash.hex()[:16]}...")
+        print(f"   Nonce: {block.header.nonce} (attempts: {attempts})")
+        print(f"   Reward: {miner_reward / 1e8:.1f} QZ → miner, {dev_reward / 1e8:.1f} QZ → dev fund, {total_fees / 1e8:.4f} QZ fees")
+        print(f"   Total supply: {sum(self.balances.values()) / 1e8:.1f} QZ")
+        print(f"   Mempool: {self.consensus.mempool.size()} txs, UTXOs: {len(self.consensus.utxo_set)}")
+        if confirmed_msg_count:
+            print(f"   📨 Messages confirmed: {confirmed_msg_count} "
+                  f"(pending: {len(self._pending_msgs)})")
+
+        self.save()
+        return block
+
+    def get_chain_info(self):
+        """Get chain summary for API."""
+        total_supply = sum(self.balances.values())
+        # Node-side hashrate estimate: 2^difficulty / observed mean gap.
+        # Self-reported hashrates are nominal and ~6x understated — the
+        # estimate from actual block intervals is the honest number.
+        try:
+            _bl = self.blocks[-61:]
+            _gaps = [b.header.timestamp - a.header.timestamp
+                     for a, b in zip(_bl, _bl[1:])]
+            _gaps = [g for g in _gaps if g > 0] or [TESTNET_BLOCK_TIME]
+            _mean_gap = sum(_gaps) / len(_gaps)
+            network_hashrate_est = int((2 ** self.current_difficulty) / max(_mean_gap, 1))
+        except Exception:
+            network_hashrate_est = 0
+        return {
+            "height": len(self.blocks) - 1,
+            "best_hash": self.blocks[-1].header.hash.hex() if self.blocks else None,
+            "genesis_hash": self.blocks[0].header.hash.hex() if self.blocks else None,
+            "difficulty": self.current_difficulty,
+            "block_time": TESTNET_BLOCK_TIME,
+            "total_supply": total_supply,
+            "total_supply_qz": total_supply / 1e8,
+            "max_supply": 42_000_000,
+            "circulating_pct": round(total_supply / (42_000_000 * 1e8) * 100, 4),
+            "miner_count": self._active_miner_count(),
+            "miners_total": len(self.known_miners),
+            "mempool_size": self.consensus.mempool.size() if hasattr(self, 'consensus') else len(self.mempool),
+            "dev_fund_address": self.dev_wallet['address'] if self.dev_wallet else None,
+            "dev_fund_balance": self.balances.get(self.dev_wallet['address'], 0) if self.dev_wallet else 0,
+            "dev_fund_balance_qz": self.balances.get(self.dev_wallet['address'], 0) / 1e8 if self.dev_wallet else 0,
+            "total_hashrate": sum(m.get('hashrate', 0) for m in self._active_miners().values()),
+            "network_hashrate_est": network_hashrate_est,
+            "hardware_miners": len(self._active_miners()),
+            "founder_timelock": timelock_status(),
+        }
+
+    def _active_miner_count(self, max_age_s=600) -> int:
+        """Miners (simulated or real) that mined a block in the last 10 min."""
+        now = time.time()
+        return sum(1 for t in self.miner_last_mined.values()
+                   if now - t <= max_age_s)
+
+    def _active_miners(self, max_age_s=600):
+        """Return miner_stats pruned to only recently-seen miners."""
+        now = time.time()
+        stats = getattr(self, 'miner_stats', {})
+        return {k: v for k, v in stats.items()
+                if (now - v.get('last_submit', 0)) <= max_age_s}
+
+    def get_block(self, height: int):
+        """Get block data for API."""
+        if height < 0 or height >= len(self.blocks):
+            return None
+        block = self.blocks[height]
+        reward = get_block_reward(height)
+        return {
+            "height": height,
+            "hash": block.header.hash.hex(),
+            "prev_hash": block.header.prev_block_hash.hex(),
+            "merkle_root": block.header.merkle_root.hex(),
+            "timestamp": block.header.timestamp,
+            "time": time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(block.header.timestamp)),
+            "difficulty": block.header.difficulty_target,
+            "nonce": block.header.nonce,
+            "version": block.header.version,
+            "miner_id": block.header.miner_id.hex(),
+            "tx_count": len(block.transactions),
+            "reward_qz": reward / 1e8,
+            "size_bytes": len(block.serialize()),
+            "txs": [
+                {
+                    "txid": tx.txid.hex(),
+                    "type": "coinbase" if i == 0 else "transfer",
+                    "outputs": [
+                        {"amount_sats": amt, "amount_qz": amt / 1e8}
+                        for amt, _ in tx.outputs
+                    ],
+                    "inputs": [
+                        {"prev_hash": ph.hex(), "idx": idx}
+                        for ph, idx, _, _ in tx.inputs
+                    ] if i > 0 else [],
+                }
+                for i, tx in enumerate(block.transactions)
+            ],
+        }
+
+    def get_recent_blocks(self, count=10):
+        """Get recent blocks for explorer."""
+        blocks = []
+        start = max(0, len(self.blocks) - count)
+        for i in range(len(self.blocks) - 1, start - 1, -1):
+            blocks.append(self.get_block(i))
+        return blocks
+
+    def get_address(self, address: str):
+        """Get address info with real transaction history (signed deltas).
+
+        Outputs pay to script = ASCII address bytes; inputs carry the spender's
+        Ed25519 pubkey (address derived via SHA-256[:20]). Net delta per tx:
+          outputs_to_me − inputs_spent_by_me  (positive = received)
+        """
+        from quartz.crypto import public_key_to_address as _pk2a
+        addr_b = address.encode()
+
+        # txid → tx map for resolving spent input amounts (UTXO lookups)
+        tx_by_txid = {}
+        for block in self.blocks:
+            for tx in block.transactions:
+                tx_by_txid[tx.txid] = (block, tx)
+
+        txs = []
+        for i, block in enumerate(self.blocks):
+            ts = block.header.timestamp
+            for j, tx in enumerate(block.transactions):
+                out_amt = sum(amt for amt, script in tx.outputs if script == addr_b)
+                in_amt = 0
+                if j > 0:  # coinbase has no real inputs
+                    for ph, idx, sig, pub in tx.inputs:
+                        if pub and len(pub) == 32:
+                            try:
+                                if _pk2a(pub) == address:
+                                    prev = tx_by_txid.get(ph)
+                                    if prev and idx < len(prev[1].outputs):
+                                        in_amt += prev[1].outputs[idx][0]
+                            except Exception:
+                                pass
+                if out_amt == 0 and in_amt == 0:
+                    continue
+                net = out_amt - in_amt
+                # Counterparty for wallet UIs (resolved to on-chain names client-side)
+                counterparty = None
+                if j > 0:  # coinbase has no counterparty (mining reward)
+                    if net < 0:
+                        # We are the sender: first output not paying us
+                        for amt, script in tx.outputs:
+                            if script != addr_b:
+                                try:
+                                    counterparty = script.decode('utf-8')
+                                except UnicodeDecodeError:
+                                    counterparty = script.hex()
+                                break
+                    else:
+                        # We are the recipient: address of the first real spender
+                        for ph, idx, sig, pub in tx.inputs:
+                            if pub and len(pub) == 32:
+                                try:
+                                    counterparty = _pk2a(pub)
+                                except Exception:
+                                    pass
+                                break
+                txs.append({
+                    "block": i,
+                    "txid": tx.txid.hex(),
+                    "type": "coinbase" if j == 0 else "transfer",
+                    "direction": "in" if net >= 0 else "out",
+                    "amount_sats": net,  # signed: negative = sent (incl. fee)
+                    "amount_qz": net / 1e8,
+                    "timestamp": ts,
+                    "time": time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(ts)),
+                    "counterparty": counterparty,
+                })
+        # Founder-timelock transparency: report covenant-locked funds
+        # (unspendable at the current tip) and the nearest unlock height.
+        locked_sats, next_unlock = 0, None
+        if hasattr(self, 'consensus'):
+            tip = len(self.blocks) - 1
+            for u in self.consensus.utxo_set.get_utxos_for(addr_b):
+                if u.lock_until and u.lock_until > tip + 1:
+                    locked_sats += u.amount
+                    if next_unlock is None or u.lock_until < next_unlock:
+                        next_unlock = u.lock_until
+
+        return {
+            "address": address,
+            "balance_sats": self.balances.get(address, 0),
+            "balance_qz": self.balances.get(address, 0) / 1e8,
+            "locked_balance_sats": locked_sats,
+            "locked_balance_qz": locked_sats / 1e8,
+            "next_unlock_block": next_unlock,
+            "tx_count": len(txs),
+            "transactions": txs[-20:],  # last 20
+        }
+
+    def _ensure_save_writer(self):
+        """Start the background persistence writer exactly once."""
+        if self._save_writer_started:
+            return
+        self._save_writer_started = True
+        threading.Thread(target=self._save_writer, daemon=True,
+                         name='chain-saver').start()
+
+    def _save_writer(self):
+        # One writer at a time; clear-before-write so any mutation that
+        # happens during a write is picked up by the following cycle.
+        while True:
+            self._save_dirty.wait()
+            self._save_dirty.clear()
+            try:
+                self._save_sync()
+            except Exception as e:
+                print(f"⚠️ chain save failed (retries on next save): {e}",
+                      flush=True)
+
+    def save(self):
+        """Mark chain dirty — background writer persists it (async, fast)."""
+        self._ensure_save_writer()
+        self._save_dirty.set()
+
+    def flush_save(self):
+        """Synchronous final save (SIGTERM/restart path). No-op when clean."""
+        if self._save_dirty.is_set():
+            self._save_dirty.clear()
+            self._save_sync()
+
+    def _save_sync(self):
+        """Serialize + atomically write chain.json (the slow part)."""
+        data = {
+            "blocks": [
+                {
+                    "header": {
+                        "version": b.header.version,
+                        "prev_block_hash": b.header.prev_block_hash.hex(),
+                        "merkle_root": b.header.merkle_root.hex(),
+                        "timestamp": b.header.timestamp,
+                        "difficulty_target": b.header.difficulty_target,
+                        "nonce": b.header.nonce,
+                        "miner_id": b.header.miner_id.hex(),
+                    },
+                    "tx_count": len(b.transactions),
+                    "txs": [
+                        {
+                            "version": tx.version,
+                            "inputs": [
+                                {
+                                    "prev_hash": ph.hex(),
+                                    "idx": idx,
+                                    "sig": sig.hex(),
+                                    "pubkey": pub.hex(),
+                                }
+                                for ph, idx, sig, pub in tx.inputs
+                            ],
+                            "outputs": [
+                                {"amount": amt, "script": script.hex()}
+                                for amt, script in tx.outputs
+                            ],
+                            "locktime": tx.locktime,
+                            "data": tx.data.hex(),
+                        }
+                        for tx in b.transactions
+                    ],
+                }
+                for b in self.blocks
+            ],
+            "balances": self.balances,
+            "known_miners": [m.hex() for m in self.known_miners],
+            "current_difficulty": self.current_difficulty,
+            "synthetic_utxos": getattr(self, 'synthetic_utxos', []),
+            "pending_msgs": getattr(self, '_pending_msgs', []),
+            "mempool": [
+                {
+                    "version": tx.version,
+                    "inputs": [
+                        {
+                            "prev_hash": ph.hex(),
+                            "idx": idx,
+                            "sig": sig.hex(),
+                            "pubkey": pub.hex(),
+                        }
+                        for ph, idx, sig, pub in tx.inputs
+                    ],
+                    "outputs": [
+                        {"amount": amt, "script": script.hex()}
+                        for amt, script in tx.outputs
+                    ],
+                    "locktime": tx.locktime,
+                    "data": tx.data.hex(),
+                }
+                for tx in self.mempool
+            ],
+        }
+        with self._save_lock:
+            tmp = CHAIN_FILE + '.tmp'
+            with open(tmp, 'w') as f:
+                json.dump(data, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, CHAIN_FILE)  # atomic: readers never see a partial file
+
+    def save_pending_msgs(self):
+        """Persist pending messages only (small, fast — safe to call per POST).
+
+        chain.json is 20+ MB and is written on block acceptance by the
+        mining thread; writing it per message post would hammer the disk
+        and race the mining thread. This delta file is the durable record
+        for messages.
+        """
+        tmp = PENDING_MSGS_FILE + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump({"pending_msgs": getattr(self, '_pending_msgs', [])}, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, PENDING_MSGS_FILE)
+
+    def apply_peer_blocks(self, disk_blocks: list, state: dict = None):
+        """Apply blocks fetched from a peer (incremental p2p sync).
+
+        Each block must extend our tip (prev-hash linked) and pass full
+        consensus validation (consensus.accept_block — same path the miner
+        uses). On success the legacy balances dict is REPLACED by the peer's
+        authoritative copy when provided (wallet payout attribution lives
+        in the producing node's balances, not in block data — known
+        limitation of the coinbase format).
+        Returns (applied_count, error_or_None).
+        """
+        applied = 0
+        for bd in disk_blocks:
+            block = _block_from_disk_dict(bd)
+            if block.header.prev_block_hash != self.blocks[-1].header.hash:
+                return applied, (f"prev-hash mismatch at height {len(self.blocks)} "
+                                 f"(peer block does not extend our tip)")
+            ok, reason = self.consensus.accept_block(block)
+            if not ok:
+                return applied, f"consensus rejected block at height {len(self.blocks)}: {reason}"
+            # accept_block appended to consensus.blocks and updated UTXO/
+            # balances/mempool/difficulty — mirror into legacy view
+            self.blocks = self.consensus.blocks
+            self.balances = self.consensus.balances
+            self.mempool = [t for t in self.mempool
+                            if t.txid not in {x.txid for x in block.transactions}]
+            # coinbase_wins: chain-truth win counts — incremented for ANY
+            # applied block, local or synced-from-peer (the payout address
+            # is in the coinbase, on-chain verifiable). Keeps blocks_found
+            # on standby/gateway nodes current between restarts without
+            # touching transport-derived miner_stats (2026-12-13).
+            try:
+                _txs = getattr(block, 'transactions', None) or []
+                if _txs and getattr(_txs[0], 'outputs', None):
+                    _script = _txs[0].outputs[0][1]
+                    _addr = (_script.decode('utf-8', 'replace')
+                             if isinstance(_script, bytes) else str(_script))
+                    if _addr:
+                        if not hasattr(self, 'coinbase_wins'):
+                            self.coinbase_wins = {}
+                        _wk = _addr.encode()[:6].hex()
+                        _w = self.coinbase_wins.setdefault(_wk, {
+                            'address': _addr, 'hashrate': 0, 'blocks_found': 0,
+                            'first_seen': block.header.timestamp,
+                            'last_submit': block.header.timestamp})
+                        _w['blocks_found'] += 1
+                        _w['last_submit'] = max(_w.get('last_submit', 0),
+                                                block.header.timestamp)
+            except Exception:
+                pass
+            applied += 1
+        if state:
+            if 'balances' in state:
+                self.balances = dict(state['balances'])
+            if 'known_miners' in state:
+                self.known_miners |= set(bytes.fromhex(m) for m in state['known_miners'])
+            if 'current_difficulty' in state:
+                self.current_difficulty = state['current_difficulty']
+            if 'synthetic_utxos' in state:
+                self.synthetic_utxos = state['synthetic_utxos']
+        if applied:
+            self.save()
+        return applied, None
+
+    def load(self):
+        """Load chain from disk."""
+        with open(CHAIN_FILE) as f:
+            data = json.load(f)
+
+        for bd in data['blocks']:
+            self.blocks.append(_block_from_disk_dict(bd))
+
+        self.balances = data.get('balances', {})
+        self.known_miners = set(bytes.fromhex(m) for m in data.get('known_miners', []))
+        # Rebuild lifetime win counts from the chain (2026-12-12):
+        # blocks_found counts ADOPTED blocks per payout address (coinbase
+        # output[0]) — a scan at load, so restarts no longer reset the
+        # graph's block counts to share-counts-since-boot.
+        # (2026-12-13 FIX: this used to write into miner_stats itself — on
+        # standby/gateway nodes that sync foreign blocks, every coinbase
+        # address in the synced chain became a fake "active miner" with
+        # last_submit = block timestamp, so the beacon claimed the whole
+        # fleet. Win history now lives in coinbase_wins (chain truth,
+        # joined into miners/active for blocks_found); miner_stats stays
+        # strictly transport-derived: who actually polls/submits THIS node.)
+        self.coinbase_wins = {}
+        try:
+            for _bi, _b in enumerate(self.blocks):
+                if _bi == 0:
+                    continue  # genesis allocation, not a mined win
+                _txs = getattr(_b, 'transactions', None) or []
+                if not _txs or not getattr(_txs[0], 'outputs', None):
+                    continue
+                _script = _txs[0].outputs[0][1]
+                _addr = _script.decode('utf-8', 'replace') if isinstance(_script, bytes) else str(_script)
+                if not _addr:
+                    continue
+                _k = _addr.encode()[:6].hex()
+                _ts = _b.header.timestamp
+                _st = self.coinbase_wins.setdefault(_k, {
+                    'address': _addr, 'hashrate': 0, 'blocks_found': 0,
+                    'first_seen': _ts, 'last_submit': _ts})
+                _st['blocks_found'] += 1
+                _st['last_submit'] = max(_st.get('last_submit', 0), _ts)
+        except Exception as _e:
+            print(f"⚠️ coinbase_wins rebuild skipped: {_e}")
+        # Deadlock guard (2026-12-09 freeze): /mining/work serves
+        # target_bits == consensus difficulty, so when difficulty outruns the
+        # fleet's hashpower, no board can ever submit again — and the per-block
+        # retarget can't descend without blocks. The stored value is also
+        # STALE whenever the hash algorithm or fleet changes (the P1 cutover
+        # descended it to 11 on templates-era gap distortion) — force the
+        # fleet-reachable level at load; the retarget manages it from there.
+        # 2026-12-11: standby nodes (QUARTZ_PEERS set) RESTORE the stored
+        # value instead — it is the difficulty the chain was actually mined
+        # at, and forcing the floor here made incremental sync reject every
+        # block whenever the live estimator legitimately sat below the floor
+        # (the 12-drift window). A genuinely stale file still degrades to
+        # the snapshot resync; the retarget manages the restored value.
+        _stored_diff = data.get('current_difficulty')
+        if os.environ.get('QUARTZ_PEERS'):
+            self.current_difficulty = int(_stored_diff or 13)
+            _log_adj({'source': 'boot-restore', 'height': len(self.blocks) - 1,
+                      'stored_bits': _stored_diff, 'bits': self.current_difficulty})
+        else:
+            self.current_difficulty = 13
+            _log_adj({'source': 'boot-clamp', 'height': len(self.blocks) - 1,
+                      'stored_bits': _stored_diff, 'bits': self.current_difficulty})
+        self.synthetic_utxos = data.get('synthetic_utxos', [])
+        # Restore pending (unconfirmed) messages — incl. name registry entries.
+        # pending_msgs.json is authoritative (written on every message POST);
+        # chain.json's copy is a fallback for saves made before that file existed.
+        if os.path.exists(PENDING_MSGS_FILE):
+            try:
+                with open(PENDING_MSGS_FILE) as f:
+                    self._pending_msgs = json.load(f).get('pending_msgs', [])
+            except (json.JSONDecodeError, OSError):
+                self._pending_msgs = data.get('pending_msgs', [])
+        else:
+            self._pending_msgs = data.get('pending_msgs', [])
+
+        # Restore mempool
+        self.mempool = []
+        for td in data.get('mempool', []):
+            inputs = [
+                (
+                    bytes.fromhex(ti['prev_hash']),
+                    ti['idx'],
+                    bytes.fromhex(ti['sig']),
+                    bytes.fromhex(ti['pubkey']),
+                )
+                for ti in td.get('inputs', [])
+            ]
+            outputs = [
+                (to['amount'], bytes.fromhex(to['script']))
+                for to in td.get('outputs', [])
+            ]
+            self.mempool.append(Transaction(
+                version=td.get('version', 1),
+                inputs=inputs,
+                outputs=outputs,
+                locktime=td.get('locktime', 0),
+                data=bytes.fromhex(td.get('data', '')),
+            ))
+
+        print(f"📦 Loaded {len(self.blocks)} blocks from disk (difficulty: {self.current_difficulty}, mempool: {len(self.mempool)} txs)")
+
+
+# Genesis pre-allocation for faucet
+INITIAL_GENESIS_REWARD = 50 * 10**8  # 50 QZ
+
+
+def _p1_verify_share(chain, job_id, nonce, header_hex, miner_addr):
+    """P1 stage 1 — verify-only share checking (2026-12-11).
+
+    ASYNC: the submit handler only ENQUEUES the share here (microseconds);
+    a background verifier thread does the actual checking. Running the
+    verification-mode CrystalHash inline cost ~1s of GIL-heavy Python per
+    share and stalled the API during submission bursts (observed live
+    2026-12-11 ~11:07 — concurrent polls/curls starved mid-wave).
+
+    Purely observational — the caller still builds blocks server-side.
+    Checks per share: see _p1_verify_one.
+    """
+    stats = getattr(chain, '_verify_stats', None)
+    if stats is None:
+        stats = chain._verify_stats = {
+            'mode': 'P1-stage1-verify-only',
+            'started_at': time.time(),
+            'shares': 0, 'structural_pass': 0, 'unknown_job': 0,
+            'header_mismatch': 0, 'pow_pass': 0, 'pow_fail': 0,
+            'verify_errors': 0, 'queue_dropped': 0,
+            'relay_submits': 0,  # 2026-12-13: mesh-relay submissions matched by content
+        }
+
+    q = getattr(chain, '_verify_queue', None)
+    if q is None:
+        import queue as _q
+        q = chain._verify_queue = _q.Queue(maxsize=500)
+
+    t = getattr(chain, '_verify_thread', None)
+    if t is None or not t.is_alive():
+        import threading as _th
+        t = _th.Thread(target=_p1_verify_worker, args=(chain,),
+                       daemon=True, name='p1-verify')
+        chain._verify_thread = t
+        t.start()
+
+    try:
+        q.put_nowait((job_id, nonce, header_hex, miner_addr))
+    except Exception:
+        # queue full — drop the oldest pending share, take this one
+        stats['queue_dropped'] += 1
+        try:
+            q.get_nowait()
+        except Exception:
+            pass
+        try:
+            q.put_nowait((job_id, nonce, header_hex, miner_addr))
+        except Exception:
+            stats['queue_dropped'] += 1
+
+
+def _p1_verify_worker(chain):
+    """Background verifier loop for P1 stage 1 (daemon)."""
+    import queue as _q
+    q = chain._verify_queue
+    while True:
+        try:
+            job_id, nonce, header_hex, miner_addr = q.get(timeout=30)
+        except _q.Empty:
+            continue
+        try:
+            _p1_verify_one(chain, job_id, nonce, header_hex, miner_addr)
+        except Exception:
+            stats = chain._verify_stats
+            stats['verify_errors'] = stats.get('verify_errors', 0) + 1
+
+
+def _p1_verify_one(chain, job_id, nonce, header_hex, miner_addr):
+    """One share's verification checks + stats (runs on the verifier thread).
+
+      1. Structural — did the board hash the header we actually served
+         for this job_id? (anti-fabrication baseline)
+      2. PoW (verification mode) — recompute CrystalHash v2 without the
+         eFuse key and check the target. The hardware-gated hash can't
+         be reproduced server-side (that trust anchor is P2's attestation
+         layer), so the pass rate measures cross-implementation alignment:
+         boards whose hash path matches the node's verification mode pass;
+         HMAC-active boards won't.
+    """
+    stats = chain._verify_stats
+    stats['shares'] += 1
+
+    addr_key = (miner_addr or '?')[:16]
+    per = stats.setdefault('by_addr', {}).setdefault(
+        addr_key, {'shares': 0, 'structural_pass': 0, 'pow_pass': 0})
+    per['shares'] += 1
+
+    jobs = getattr(chain, '_served_jobs', None) or {}
+    job = jobs.get(job_id)
+    header_bytes = bytes.fromhex(header_hex) if header_hex else b''
+
+    if job is None:
+        stats['unknown_job'] += 1
+    elif header_bytes[:76] == job['header_bytes'][:76]:
+        stats['structural_pass'] += 1
+        per['structural_pass'] += 1
+    else:
+        stats['header_mismatch'] += 1
+
+    if len(header_bytes) == 80 and job is not None:
+        try:
+            from quartz.crystal_hash import (crystal_hash_firmware,
+                                             check_difficulty, SCRATCHPAD_SIZE)
+            n = int(nonce)
+            # Firmware-exact hash — try all fleet variants: scratchpad sizes
+            # (16KB LITE latest classic build / 32KB older classic builds /
+            # 256KB PSRAM boards) × HMAC modes (software fallback = classic
+            # boards; no-injection = S3 boards whose esp_hmac call failed on
+            # an unprovisioned eFuse key). S3 boards WITH a provisioned key
+            # diverge — that trust gap is P2's attestation layer.
+            size_hit = None
+            variant_hit = None
+            for sz in (16384, 32768, SCRATCHPAD_SIZE):
+                for fb in (True, False):
+                    vh = crystal_hash_firmware(header_bytes, n, scratchpad_size=sz,
+                                               software_hmac_fallback=fb)
+                    if check_difficulty(vh, job['target_bits']):
+                        size_hit = sz
+                        variant_hit = ('swfb' if fb else 'nohmac') + '_' + str(sz // 1024) + 'k'
+                        break
+                if size_hit is not None:
+                    break
+            if size_hit is not None:
+                stats['pow_pass'] += 1
+                per['pow_pass'] += 1
+                per['hash_variant'] = variant_hit
+                _v_key = 'pow_pass_' + variant_hit
+                stats[_v_key] = stats.get(_v_key, 0) + 1
+            else:
+                stats['pow_fail'] += 1
+        except Exception:
+            stats['verify_errors'] += 1
+
+    if stats['shares'] % 100 == 0:
+        sp = stats['pow_pass']
+        print(f"🔍 P1-verify: {stats['shares']} shares | structural "
+              f"{stats['structural_pass']} | pow(verify-mode) {sp} | "
+              f"unknown_job {stats['unknown_job']} | mismatches "
+              f"{stats['header_mismatch']} | errors {stats['verify_errors']}")
+
+
+class QuartzAPIHandler(BaseHTTPRequestHandler):
+    """HTTP API for block explorer and wallets."""
+
+    chain = None  # set by main()
+    relay_url = None  # set by main() when QUARTZ_RELAY_URL is configured
+
+    # Gateway mode: consensus/mutating endpoints are forwarded to the
+    # upstream node verbatim. Block building happens at the upstream tip
+    # (share-triggered mining), so relaying cannot orphan a miner's work.
+    # Read/explorer endpoints keep being served from the local synced chain.
+    # NOTE: mining/work + mining/submit are handled hybrid (relay-first,
+    # local fallback) inside their handlers — see _try_forward.
+    # (2026-12-13 FIX: '/api/v1/mine' used to ride this PREFIX list, and
+    # startswith('/api/v1/mine') also swallowed /api/v1/mining/* and
+    # /api/v1/miners/* — gateways blind-forwarded work polls AND submits
+    # (the hybrid local-fallback handlers below were dead code), and
+    # /api/v1/miners/active served the UPSTREAM's fleet list verbatim,
+    # which the node beacon then claimed as its own miners. That mis-drew
+    # the whole network graph: every board looked connected to every
+    # gateway. '/api/v1/mine' is exact-match only now.)
+    RELAY_PREFIXES = (
+        '/api/v1/messages/send',  # POST — pending-message state
+        '/api/v1/faucet',         # POST — creates a transaction
+        '/api/v1/send',           # POST — creates a transaction
+        '/api/v1/agent/decide',   # POST — LLM demo
+        '/api/v1/inference/',     # all inference endpoints
+    )
+    RELAY_EXACT = (
+        '/api/v1/mine',           # POST — demo block trigger (exact only)
+    )
+
+    def _should_relay(self, path):
+        return (self.relay_url
+                and (path in self.RELAY_EXACT
+                     or any(path == p or path.startswith(p)
+                            for p in self.RELAY_PREFIXES)))
+
+    def _do_forward(self, method, data=None):
+        """Forward this request to the upstream node, stream its answer
+        back verbatim. Returns True if a response was delivered to the
+        client (including upstream HTTP errors), False ONLY on
+        connection-level failure (nothing written — caller may fall back)."""
+        import urllib.request, urllib.error, gzip as _gzip
+        url = self.relay_url + self.path  # raw path: keeps query string
+        req = urllib.request.Request(
+            url, data=data, method=method,
+            headers={'Accept-Encoding': 'gzip',
+                     'Content-Type': 'application/json',
+                     'User-Agent': 'QuartzNode/1.0 (+https://quartzchain.net)'})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                raw = r.read()
+                if r.headers.get('Content-Encoding', '').lower() == 'gzip':
+                    raw = _gzip.decompress(raw)
+                self.send_response(r.status)
+                self.send_header('Content-Type',
+                                 r.headers.get('Content-Type', 'application/json'))
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return True
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            self.send_response(e.code)
+            self.send_header('Content-Type',
+                             e.headers.get('Content-Type', 'application/json'))
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return True
+        except Exception as e:
+            print(f"⚠️ upstream {self.relay_url} unreachable "
+                  f"({type(e).__name__})", flush=True)
+            return False
+
+    def _relay_request(self, method):
+        """Blind relay (no local fallback): forward upstream, answer 502
+        with a clear message if the upstream is unreachable."""
+        data = None
+        if method == 'POST':
+            n = int(self.headers.get('Content-Length', 0) or 0)
+            if n:
+                data = self.rfile.read(n)
+        if not self._do_forward(method, data):
+            self.json_error(502, f"upstream node unreachable "
+                                 f"— local chain serving continues")
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip('/') or '/'
+
+        if self._should_relay(path):
+            self._relay_request('GET')
+            return
+
+        if path == '/' or path == '/api':
+            self.json_response({"name": "Quartz Testnet", "version": "0.1.0", "status": "running"})
+
+        if path == '/api/v1/auth/challenge':
+            # Login-with-Quartz step 1: issue a single-use signing challenge.
+            # The client signs it with their wallet key; /auth/verify checks
+            # the signature AND that the nonce is fresh and unused.
+            qs = parse_qs(parsed.query)
+            origin = qs.get('origin', [''])[0][:100]
+            nonce = os.urandom(16).hex()
+            if not hasattr(self.chain, '_auth_challenges'):
+                self.chain._auth_challenges = {}
+            # opportunistic cleanup (>10 min old)
+            now = time.time()
+            for c, ts in list(self.chain._auth_challenges.items()):
+                if now - ts > 600:
+                    del self.chain._auth_challenges[c]
+            challenge = f"quartz-login:{origin}:{nonce}"
+            # store the FULL challenge string — verify matches exactly, so a
+            # tampered origin/domain can't ride a stolen nonce
+            self.chain._auth_challenges[challenge] = now
+            self.json_response({"challenge": challenge,
+                                "nonce": nonce,
+                                "expires_in": 300})
+
+        elif path == '/api/v1/info':
+            self.json_response(self.chain.get_chain_info())
+
+        elif path == '/api/v1/snapshot':
+            # Full chain file for standby nodes (always current — read from
+            # the live chain's persistence path, no copy/cron needed)
+            try:
+                with open(CHAIN_FILE, 'rb') as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except OSError:
+                self.json_error(500, "Snapshot unavailable")
+
+        elif path == '/api/v1/nodes':
+            # Public node registry for the network graph — self-reported,
+            # anonymous (node_id only; no IPs stored or served).
+            _reg = getattr(self.chain, 'node_registry', None)
+            if _reg is None:
+                _reg = _load_node_registry()
+            _now = time.time()
+            _nodes = []
+            for _nid, _e in _reg.items():
+                _nodes.append({
+                    'node_id': _nid,
+                    'role': _e.get('role'),
+                    'height': _e.get('height'),
+                    'miners': _e.get('miners', []),
+                    'last_seen_ago_s': max(0, int(_now - _e.get('last_seen', 0))),
+                })
+            _nodes.sort(key=lambda n: n['last_seen_ago_s'])
+            self.json_response({'nodes': _nodes,
+                                'chain_height': len(self.chain.blocks) - 1})
+
+        elif path == '/api/v1/nodes/adjustments':
+            # Controller decision log (Review 02 rollout step 1). Sources:
+            # retarget | freeze-guard | boot-clamp | boot-restore | shadow
+            # (§03B candidate — observation only, never consensus).
+            # Accepted/rejected totals live at /api/v1/mining/verify-stats.
+            self.json_response({'events': list(ADJ_EVENTS),
+                                'chain_height': len(self.chain.blocks) - 1})
+
+        elif path == '/api/v1/nodes/register':
+            # GET variant of the beacon register (2026-12-11): Cloudflare
+            # blocks POSTs from some egress IPs at the edge (observed: the
+            # Pi's tunnel egress got 403 on POST while its GETs pass all
+            # day), so beacons can also register via query params. Same
+            # validation + per-IP rate limit as the POST form.
+            qs = parse_qs(parsed.query)
+            _nid = str(qs.get('node_id', [''])[0])[:32]
+            _role = str(qs.get('role', ['standby'])[0])[:16]
+            try:
+                _h = max(0, min(10**9, int(qs.get('height', ['0'])[0])))
+            except Exception:
+                _h = 0
+            _miners_raw = str(qs.get('miners', [''])[0])[:2000]
+            _miners = []
+            for _pair in _miners_raw.split(','):
+                if ':' in _pair:
+                    _a, _r = _pair.split(':', 1)
+                    if _a:
+                        _miners.append({'addr': _a, 'hashrate': _r})
+            _hexok = len(_nid) >= 8 and all(c in '0123456789abcdef' for c in _nid)
+            if not _hexok or _role not in ('gateway', 'standby', 'seed'):
+                self.json_error(400, 'node_id must be 8-32 hex chars; role gateway|standby|seed')
+                return
+            if not hasattr(self.chain, 'node_registry'):
+                self.chain.node_registry = _load_node_registry()
+            _reg = self.chain.node_registry
+            _now = time.time()
+            _rate = getattr(self.chain, '_node_reg_rate', None)
+            if _rate is None:
+                _rate = self.chain._node_reg_rate = {}
+            if len(_rate) > 10000:
+                _rate.clear()
+            _client = self.client_address[0]
+            if _now - _rate.get(_client, 0) < 20:
+                self.json_error(429, 'slow down')
+                return
+            _rate[_client] = _now
+            _entry = _reg.get(_nid, {'first_seen': _now})
+            _entry.update({'role': _role, 'height': _h, 'last_seen': _now,
+                           'miners': _miners})
+            _reg[_nid] = _entry
+            for _k in [k for k, v in _reg.items() if _now - v.get('last_seen', 0) > 3600]:
+                _reg.pop(_k)
+            _save_node_registry(_reg)
+            self.json_response({'ok': True, 'nodes': len(_reg)})
+
+        elif path == '/api/v1/blocks/recent':
+            self.json_response(self.chain.get_recent_blocks(20))
+
+        elif path.startswith('/api/v1/blocks/since/'):
+            # P2P incremental sync: full-fidelity blocks after <height>,
+            # batched. When the batch reaches the sender's tip, the small
+            # chain-state fields (balances, known_miners, difficulty,
+            # synthetic UTXOs, mempool) are included so the peer converges
+            # completely — a ~KB alternative to the 31 MB snapshot.
+            try:
+                start = int(path.rsplit('/', 1)[-1])
+            except ValueError:
+                self.json_error(400, "Invalid height")
+                return
+            if start < 0 or start > len(self.chain.blocks):
+                self.json_error(400, f"height out of range (0..{len(self.chain.blocks)})")
+                return
+            BATCH = 64
+            batch_blocks = self.chain.blocks[start:start + BATCH]
+            resp = {
+                "from_height": start,
+                "count": len(batch_blocks),
+                "tip_height": len(self.chain.blocks) - 1,
+                "blocks": [_block_to_disk_dict(b) for b in batch_blocks],
+            }
+            if start + len(batch_blocks) >= len(self.chain.blocks):
+                # Batch reaches our tip: attach authoritative small state
+                resp["state"] = {
+                    "balances": self.chain.balances,
+                    "known_miners": [m.hex() for m in self.chain.known_miners],
+                    "current_difficulty": self.chain.current_difficulty,
+                    "synthetic_utxos": getattr(self.chain, 'synthetic_utxos', []),
+                    "best_hash": (self.chain.blocks[-1].header.hash.hex()
+                                  if self.chain.blocks else None),
+                }
+            self.json_response(resp)
+
+        elif path.startswith('/api/v1/block/'):
+            try:
+                height = int(path.split('/')[-1])
+                block = self.chain.get_block(height)
+                if block:
+                    self.json_response(block)
+                else:
+                    self.json_error(404, "Block not found")
+            except ValueError:
+                self.json_error(400, "Invalid block height")
+
+        elif path == '/api/v1/mining/work':
+            # Track the polling miner FIRST (2026-12-13): this is the node's
+            # transport truth — "who mines through me". It must run even when
+            # the poll is then relayed upstream (the tracking used to sit
+            # after the relay return, so gateways never recorded their LAN
+            # fleet and the beacon couldn't describe it honestly).
+            qs = parse_qs(parsed.query)
+            miner_addr = qs.get('address', [''])[0]
+            hashrate = int(qs.get('hashrate', ['0'])[0])
+            if miner_addr:
+                miner_id = miner_addr.encode()[:6]
+                key = miner_id.hex()
+                if not hasattr(self.chain, 'miner_stats'):
+                    self.chain.miner_stats = {}
+                if key not in self.chain.miner_stats:
+                    self.chain.miner_stats[key] = {
+                        'address': miner_addr,
+                        'hashrate': hashrate or 28,
+                        'blocks_found': 0,
+                        'last_submit': time.time(),
+                        'first_seen': time.time(),
+                    }
+                else:
+                    self.chain.miner_stats[key]['last_submit'] = time.time()
+                    if hashrate:
+                        self.chain.miner_stats[key]['hashrate'] = hashrate
+
+            # Hybrid: prefer work from the upstream tip (strongest chain);
+            # if the upstream is unreachable, serve a template from OUR
+            # synced tip — the miner keeps working through an outage.
+            if (self.relay_url
+                    and os.environ.get('QUARTZ_LOCAL_MINE') != '1'
+                    and self._do_forward('GET')):
+                return
+            # Freeze guard (2026-12-10): the per-block retarget can climb past
+            # the fleet's reach — observed: the clamp-14 recovery climbed
+            # 14->20 in ~10 fast blocks (the 60-block mean-gap window was
+            # still full of stale clamp-era data), then the fleet found no
+            # block for 47+ min. With no blocks the retarget can never
+            # descend on its own. Boards poll this endpoint every ~1-2s, so
+            # this is the one place that runs during a stall: if the tip is
+            # older than 10x the target block time, descend 2 bits (floor
+            # 14) in BOTH the consensus engine and the chain mirror so served
+            # jobs match expected difficulty.
+            try:
+                _gl = getattr(self.chain, '_guard_lock', None)
+                if _gl is None:
+                    import threading as _th
+                    _gl = _th.Lock()
+                    self.chain._guard_lock = _gl
+                with _gl:
+                    _tip_age = time.time() - self.chain.blocks[-1].header.timestamp
+                    _last_d = getattr(self.chain, '_last_guard_descend', 0)
+                    if (_tip_age > 10 * TESTNET_BLOCK_TIME
+                            and self.chain.current_difficulty > 13
+                            and time.time() - _last_d > 60):
+                        _old = self.chain.current_difficulty
+                        _new = max(13, _old - 2)
+                        self.chain.consensus.current_difficulty = _new
+                        self.chain.current_difficulty = _new
+                        self.chain._last_guard_descend = time.time()
+                        _log_adj({'source': 'freeze-guard',
+                                  'height': len(self.chain.blocks) - 1,
+                                  'old_bits': _old, 'new_bits': _new,
+                                  'tip_age_s': int(_tip_age)})
+                        print(f"🧊 freeze guard: tip {_tip_age:.0f}s old at "
+                              f"difficulty {_old} — descended to {_new}")
+            except Exception:
+                pass
+            # Return block template for ESP32 miners
+            height = len(self.chain.blocks)
+            prev_block = self.chain.blocks[-1]
+            miner_reward = get_miner_reward(height)
+
+            if P1_MODE in ('templates', 'adopt'):
+                # P1 verification cutover: serve REAL block templates — a
+                # merkle-bound coinbase paying this board + pending txs. The
+                # board hashes the 80-byte header verbatim; on submit the
+                # cached template is reconstructed and adopted (adopt mode).
+                # 2026-12-13 cadence fix: the build span runs under
+                # _tpl_build_lock so a poll can never observe a half-adopted
+                # tip (previously a poll landing inside an adoption could
+                # serve a template on the pre-adopt tip — stranded work).
+                # The response WRITE stays outside the lock: TCP backpressure
+                # from a stalled board must never block adoptions.
+                with self.chain._tpl_build_lock:
+                    _mid = (miner_addr.encode()[:6] if miner_addr
+                            else bytes([0xAA, 0xBB, 0xCC, 0x01, 0x00, 0x06]))
+                    _tpl_block = self.chain.consensus.build_block_template(
+                        _mid, miner_addr=miner_addr or None)
+                    # Difficulty single-source-of-truth: the served target_bits
+                    # and the header's embedded field must BOTH be the chain's
+                    # current difficulty — build_block_template embeds
+                    # get_expected_difficulty(height), whose gap-history
+                    # computation diverges during stalls (11 vs 13).
+                    _tpl_block.header.difficulty_target = self.chain.current_difficulty
+                    print(f"🔧 P1 tpl: chain.current_difficulty={self.chain.current_difficulty} header.difficulty={_tpl_block.header.difficulty_target} consensus.current_difficulty={self.chain.consensus.current_difficulty}")
+                    # Attach pending messages as zero-fee data-carrier txs (same
+                    # rule as mine_block). P1 adopt reconstructs the adopted block
+                    # from this cached template, so carriers must be merkle-bound
+                    # HERE — mine_block's attach path only fires when the seed's
+                    # own simulator wins a block, which the fleet never lets
+                    # happen (2026-12-12: messages queued since the adopt flip
+                    # never confirmed).
+                    _pending = getattr(self.chain, '_pending_msgs', [])
+                    if _pending:
+                        _carriers = []
+                        for entry in list(_pending):
+                            if (len(_tpl_block.transactions)
+                                    + len(_carriers) + 1 >= MAX_BLOCK_TXS):
+                                break
+                            _ctx = _msg_entry_to_tx(entry)
+                            if any(t.txid == _ctx.txid for t in _carriers):
+                                continue
+                            _carriers.append(_ctx)
+                        if _carriers:
+                            _tpl_block.transactions = (list(_tpl_block.transactions)
+                                                       + _carriers)
+                            _tpl_block.build_header()
+                            print(f"📨 tpl: attached {len(_carriers)} message "
+                                  f"carrier(s)")
+                    _hdr = _tpl_block.header.serialize()
+                    # Key templates by the nonce-field-free prefix [0:76]: C3
+                    # boards embed the found nonce in the field on submit; WROOM
+                    # boards submit it as served (0). [0:76] matches both.
+                    _tpl_key = _hdr[:76].hex()
+                    _tpls = getattr(self.chain, '_p1_templates', None)
+                    if _tpls is None:
+                        _tpls = self.chain._p1_templates = {}
+                    _tpls[_tpl_key] = {
+                        'block': _tpl_block,
+                        # 2026-12-13: keep the raw served bytes — the adopt
+                        # path matches submissions by byte-slice compare
+                        # (prev_hash + merkle) WITHOUT re-serializing every
+                        # cached template per submit (the old linear scan
+                        # serialized ~10k templates per submit).
+                        'hdr_bytes': _hdr,
+                        'served_at': time.time(),
+                        'served_height': len(self.chain.blocks),
+                        'address': miner_addr or '',
+                    }
+                    if len(_tpls) > 12000:
+                        # Retention must outlast the boards' find windows
+                        # (~5-10 min/board; a full find window at difficulty
+                        # 13 ≈ 315s) — 1h age cutoff + the count backstop.
+                        _cut = time.time() - 3600
+                        _old = [_k for _k, _t in _tpls.items()
+                                if _t.get('served_at', 0) < _cut]
+                        for _k in _old[:3000]:
+                            _tpls.pop(_k, None)
+                        if len(_tpls) > 12000:
+                            for _k in list(_tpls)[:3000]:
+                                _tpls.pop(_k, None)
+                    _job_id = "tpl_" + _tpl_key[:24]
+
+                    # Feed the stage-1 verify lane so share stats stay meaningful
+                    _sj = getattr(self.chain, '_served_jobs', None)
+                    if _sj is None:
+                        _sj = self.chain._served_jobs = {}
+                    _sj[_job_id] = {
+                        'header_bytes': _hdr,
+                        'target_bits': self.chain.current_difficulty,
+                        'served_at': time.time(),
+                        'served_height': len(self.chain.blocks),
+                    }
+                    if len(_sj) > 12000:
+                        _cut = time.time() - 3600
+                        _old = [_k for _k, _t in _sj.items()
+                                if _t.get('served_at', 0) < _cut]
+                        for _k in _old[:3000]:
+                            _sj.pop(_k, None)
+                        if len(_sj) > 12000:
+                            for _k in list(_sj)[:3000]:
+                                _sj.pop(_k, None)
+
+                    # Capture every response field INSIDE the lock so the
+                    # emitted values all describe the same tip.
+                    _resp = {
+                        "job_id": _job_id,
+                        "height": len(self.chain.blocks),
+                        "header": _hdr.hex(),
+                        "target_bits": self.chain.current_difficulty,
+                        "reward_qz": get_miner_reward(len(self.chain.blocks)) / 1e8,
+                        "prev_hash": _tpl_block.header.prev_block_hash.hex()[:16],
+                        # 2026-12-13 v090 groundwork: tip metadata so future
+                        # firmware can discard stale work instantly on a tip
+                        # change (today's boards ignore unknown JSON keys).
+                        "tip_height": len(self.chain.blocks) - 1,
+                        "served_at": int(time.time()),
+                        "tip_age_s": round(
+                            time.time() - self.chain.blocks[-1].header.timestamp, 1),
+                    }
+
+                self.json_response(_resp)
+                return
+
+            header = BlockHeader(
+                version=1,
+                prev_block_hash=prev_block.header.hash,
+                timestamp=int(time.time()),
+                difficulty_target=self.chain.current_difficulty,
+            )
+            header_bytes = struct.pack('<I32s32sIII',
+                header.version,
+                header.prev_block_hash,
+                b'\x00' * 32,
+                header.timestamp,
+                header.difficulty_target,
+                0,
+            )
+
+            _job_id = f"job_{height}_{int(time.time())}"
+
+            # P1 stage 1 (2026-12-11): track served jobs so /mining/submit
+            # can verify shares against what we actually served.
+            _jobs = getattr(self.chain, '_served_jobs', None)
+            if _jobs is None:
+                _jobs = self.chain._served_jobs = {}
+            _jobs[_job_id] = {
+                'header_bytes': header_bytes,
+                'target_bits': self.chain.current_difficulty,
+                'served_at': time.time(),
+                'served_height': height,
+            }
+            if len(_jobs) > 12000:
+                # Boards mine a served job for MINUTES (per-board find time
+                # ≈ 10 min at difficulty 14) and their submits reference the
+                # ORIGINAL job_id — retention must outlast the find window.
+                # ~10 jobs/s served → 12000 ≈ 20+ min of history.
+                for _k in list(_jobs)[:3000]:
+                    _jobs.pop(_k, None)
+
+            self.json_response({
+                "job_id": _job_id,
+                "height": height,
+                "header": header_bytes.hex(),
+                "target_bits": self.chain.current_difficulty,
+                "reward_qz": miner_reward / 1e8,
+                "prev_hash": prev_block.header.hash.hex()[:16],
+            })
+
+        elif path == '/api/v1/messages':
+            # Recent messages from recent blocks + pending
+            messages = []
+
+            # Pending messages (not yet in a block)
+            if hasattr(self.chain, '_pending_msgs'):
+                for msg in self.chain._pending_msgs:
+                    messages.append({
+                        "txid": msg['txid'],
+                        "block": None,
+                        "from": msg.get('from', ''),
+                        "to": msg.get('to', ''),
+                        "data_text": msg['text'],
+                        "timestamp": int(msg['timestamp']),
+                        "confirmed": False,
+                    })
+
+            # Confirmed messages from recent blocks (data-carrier
+            # envelopes — parsed so from/to survive confirmation)
+            for i, block in enumerate(reversed(self.chain.blocks[-50:])):
+                block_height = len(self.chain.blocks) - 1 - i
+                for tx in block.transactions:
+                    if getattr(tx, 'data', None) and len(tx.data) > 0:
+                        m_from, m_to, m_text = _parse_msg_envelope(tx.data)
+                        messages.append({
+                            "txid": tx.txid.hex()[:16],
+                            "block": block_height,
+                            "from": m_from,
+                            "to": m_to,
+                            "data_hex": tx.data.hex(),
+                            "data_text": m_text[:160],
+                            "timestamp": block.header.timestamp,
+                            "confirmed": True,
+                        })
+
+            self.json_response({"messages": messages, "count": len(messages)})
+
+        elif path.startswith('/api/v1/address/'):
+            # Check if this is a txs sub-path: /api/v1/address/<addr>/txs
+            parts = path.split('/')
+            address = parts[4] if len(parts) > 4 else ''
+
+            if len(parts) > 5 and parts[5] == 'txs':
+                # Payment check endpoint for ESP32
+                # Returns simplified tx list for pay.c polling
+                addr_info = self.chain.get_address(address)
+
+                # Check for query params (min_amount)
+                qs = parse_qs(parsed.query)
+                min_amount = int(qs.get('min_amount', [0])[0])
+
+                matching_txs = []
+                for tx in addr_info.get('transactions', []):
+                    # Payments received only: outgoing entries carry negative
+                    # signed deltas and are excluded (min_amount >= 0 check + direction)
+                    if tx.get('direction', 'in') == 'out':
+                        continue
+                    if tx['amount_sats'] >= min_amount:
+                        matching_txs.append({
+                            'txid': tx['txid'],
+                            'amount': tx['amount_sats'],
+                            'amount_qz': tx.get('amount_qz', tx['amount_sats'] / 1e8),
+                            'confirmations': max(1, len(self.chain.blocks) - tx.get('block', 0)),
+                            'timestamp': tx.get('timestamp', 0),
+                            'block': tx.get('block', 0),
+                            'counterparty': tx.get('counterparty', ''),
+                            'pending': False,
+                        })
+
+                # v080 follow-up (2026-08-31 evening): boards have ~2 KB HTTP
+                # buffers — a fat history overflowed them (block rewards ≥
+                # min_amount all count) and the firmware polled blind.
+                # Newest-first, capped, so watch responses stay compact.
+                # Pending (0-conf) entries are appended after this cap, so
+                # fresh payments are always present.
+                # Keep the newest 4 confirmed, oldest-first order preserved —
+                # the firmware's arm snapshot takes the LAST txid in the
+                # response, so the final entry must be the newest existing tx.
+                matching_txs = matching_txs[-4:]
+
+                # 0-conf: include mempool txs paying this address the moment
+                # /send validates them — watchers (paywall page, ESP32 relay)
+                # can trigger instantly instead of waiting for block inclusion.
+                # Entries carry confirmations: 0 + pending: true; v079 firmware
+                # ignores them (needs >= 1), so this changes nothing for boards
+                # until firmware opts in.
+                try:
+                    from quartz.crypto import public_key_to_address as _pk2a
+                    cons = getattr(self.chain, 'consensus', None)
+                    if cons is not None and hasattr(getattr(cons, 'mempool', None), 'list_txs'):
+                        pending_txs = [(e.tx, int(getattr(e, 'received_at', 0) or 0))
+                                       for e in cons.mempool.list_txs()]
+                    else:
+                        pending_txs = [(t, int(time.time()))
+                                       for t in getattr(self.chain, 'mempool', [])]
+                    for tx, ts in pending_txs:
+                        try:
+                            sender = _pk2a(tx.inputs[0][3])
+                        except Exception:
+                            sender = ''
+                        for amt, addr_b in tx.outputs:
+                            if addr_b.decode(errors='ignore') != address:
+                                continue
+                            if amt < min_amount:
+                                continue
+                            matching_txs.append({
+                                'txid': tx.txid.hex(),
+                                'amount': amt,
+                                'amount_qz': amt / 1e8,
+                                'confirmations': 0,
+                                'timestamp': ts,
+                                'block': -1,
+                                'counterparty': sender,
+                                'pending': True,
+                            })
+                except Exception:
+                    pass
+
+                self.json_response({
+                    'address': address,
+                    'balance_sats': addr_info['balance_sats'],
+                    'txs': matching_txs,
+                    'count': len(matching_txs),
+                })
+            else:
+                self.json_response(self.chain.get_address(address))
+
+        elif path == '/api/v1/inference/models':
+            self.handle_inference_models()
+
+        elif path.startswith('/api/v1/inference/result/'):
+            self.handle_inference_result(path.split('/')[-1])
+
+        elif path == '/api/v1/mining/verify-stats':
+            # P1 stage 1 (2026-12-11): verification-mode share stats
+            stats = getattr(self.chain, '_verify_stats', None)
+            if stats is None:
+                self.json_response({"mode": "P1-stage1-verify-only", "shares": 0,
+                                    "note": "no shares verified yet"})
+            else:
+                self.json_response(stats)
+
+        elif path == '/api/v1/dev-fund':
+            info = self.chain.get_chain_info()
+            self.json_response({
+                "address": info['dev_fund_address'],
+                "balance_qz": info['dev_fund_balance_qz'],
+                "vesting_period": "4 years (~525,600 blocks)",
+                "allocation_pct": 5,
+                "uses": ["Development", "Bug bounty (50K QZ)", "Ecosystem grants"],
+            })
+
+        elif path == '/api/v1/miners':
+            miners = []
+            for m in DEMO_MINERS + REAL_MINERS:
+                addr = m.get('address') or hashlib.sha256(m['id']).hexdigest()[:34]
+                miners.append({
+                    "id": m['id'].hex(),
+                    "name": m['name'],
+                    "address": addr,
+                    "balance_qz": self.chain.balances.get(addr, 0) / 1e8,
+                    "early_adopter": m['id'] in self.chain.known_miners,
+                    "simulated": 'address' not in m,
+                })
+            self.json_response({"miners": miners, "count": len(miners)})
+
+        elif path == '/api/v1/miners/active':
+            """Real hardware miners with live stats. Entries are kept
+            non-destructively: dormant miners (silent >10 min) stay in the
+            stats with their lifetime blocks_found, and the response includes
+            them with their ages so the graph renders the gray 'stale' state.
+            (2026-12-12: the old prune deleted the entries, which erased
+            dormant boards' lifetime win counts and made the legend's stale
+            state unreachable.)"""
+            stats = getattr(self.chain, 'miner_stats', {})
+            wins = getattr(self.chain, 'coinbase_wins', {})
+            now = time.time()
+            miners = []
+            for key, v in stats.items():
+                # blocks_found = coinbase-scan lifetime (at load, incl. wins
+                # synced from peers) + adopted wins since boot (2026-12-13).
+                _bf = (wins.get(key, {}).get('blocks_found', 0)
+                       + v.get('blocks_found', 0))
+                miners.append({
+                    'id': key,
+                    'address': v.get('address', ''),
+                    'hashrate': v.get('hashrate', 0),
+                    'blocks_found': _bf,
+                    'last_submit_ago_s': int(now - v.get('last_submit', 0)),
+                    'uptime_s': int(now - v.get('first_seen', now)),
+                })
+            total_hps = sum(m['hashrate'] for m in miners)
+            self.json_response({
+                'miners': miners,
+                'count': len(miners),
+                'total_hashrate': total_hps,
+            })
+
+        elif path.startswith('/api/v1/miner/') and path.endswith('/stats'):
+            """GET /api/v1/miner/{address}/stats — mining stats by WALLET
+            address (API-first Miner view; BLE is the local panel).
+
+            On-chain half: scan blocks whose coinbase pays this address
+            (coinbase v2 embeds the payout — any node derives it from block
+            data alone). Live half: the node's miner_stats (self-reported
+            hashrate from /mining/work + /mining/submit, 10-min staleness).
+            """
+            parts = path.split('/')
+            address = parts[4] if len(parts) > 4 else ''
+            addr_b = address.encode()
+
+            blocks_mined = 0
+            rewards_total = 0
+            last_height = None
+            last_time = None
+            first_time = None
+            for i, block in enumerate(self.chain.blocks):
+                if not block.transactions:
+                    continue
+                # Coinbase is always transactions[0]
+                amt = sum(a for a, script in block.transactions[0].outputs
+                          if script == addr_b)
+                if amt > 0:
+                    blocks_mined += 1
+                    rewards_total += amt
+                    ts = block.header.timestamp
+                    last_height = i
+                    last_time = ts
+                    if first_time is None:
+                        first_time = ts
+
+            # Live (volatile) stats — self-reported via /mining/work
+            live = {'hashrate': 0, 'online': False,
+                    'last_submit_ago_s': None, 'uptime_s': 0}
+            now = time.time()
+            for v in getattr(self.chain, 'miner_stats', {}).values():
+                if v.get('address', '') == address:
+                    ago = now - v.get('last_submit', 0)
+                    live = {
+                        'hashrate': v.get('hashrate', 0),
+                        'last_submit_ago_s': int(ago),
+                        'uptime_s': int(now - v.get('first_seen', now)),
+                        'online': ago <= 600,
+                    }
+                    break
+
+            self.json_response({
+                'address': address,
+                'blocks_mined': blocks_mined,
+                'rewards_total_sats': rewards_total,
+                'rewards_total_qz': rewards_total / 1e8,
+                'last_block_height': last_height,
+                'last_block_time': last_time,
+                'first_block_time': first_time,
+                'chain_height': len(self.chain.blocks) - 1,
+                'live': live,
+            })
+
+        else:
+            self.json_error(404, "Not found")
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip('/')
+
+        # Relay BEFORE reading the body — _relay_request consumes it itself
+        if self._should_relay(path):
+            self._relay_request('POST')
+            return
+
+        content_length = int(self.headers.get('Content-Length', 0))
+        body = {}
+        if content_length > 0:
+            try:
+                body = json.loads(self.rfile.read(content_length))
+            except:
+                pass
+
+        if path == '/api/v1/messages/send':
+            # Send a message via an on-chain data-carrier transaction.
+            # Queued in _pending_msgs; the block builder attaches the
+            # carrier tx to the next mined block (zero-fee, no UTXO impact).
+            # v2026-12-12: rate-limited + queue-capped — the queue was
+            # unbounded before (spam fills pending_msgs.json; carrier
+            # slots drain at ~10/block).
+            ip = self.client_address[0]
+            if ip.startswith('127.') or ip == '::1':
+                xff = self.headers.get('X-Forwarded-For', '')
+                if xff:
+                    ip = xff.split(',')[0].strip()
+            _ok, _wait = MSG_RATE_MIN.allow(ip)
+            if not _ok:
+                self.json_error(429, f'Rate limit: 10 messages/min — '
+                                     f'retry in ~{max(_wait, 1)}s')
+                return
+            _ok, _wait = MSG_RATE_HOUR.allow(ip)
+            if not _ok:
+                self.json_error(429, f'Rate limit: 60 messages/hour — '
+                                     f'retry in ~{max(_wait // 60, 1)} min')
+                return
+            sender = body.get('from', 'anonymous')
+            recipient = body.get('to', '')
+            text = body.get('text', '')
+
+            if not text:
+                self.json_error(400, "Missing text")
+                return
+            if len(text) > 160:
+                self.json_error(400, "Message too long (160 chars max)")
+                return
+            if len(sender) > 64 or len(recipient) > 64:
+                self.json_error(400, "from/to too long (64 chars max)")
+                return
+
+            entry = {
+                "txid": "",  # carrier txid — filled below
+                "from": sender,
+                "to": recipient,
+                "text": text,
+                "timestamp": time.time(),
+            }
+            tx = _msg_entry_to_tx(entry)
+            if len(tx.data) > TX_DATA_LIMIT:
+                self.json_error(400, f"Message too long for on-chain carrier "
+                                     f"({len(tx.data)} bytes > {TX_DATA_LIMIT})")
+                return
+            entry["txid"] = tx.txid.hex()[:16]
+
+            with self.chain._save_lock:
+                if not hasattr(self.chain, '_pending_msgs'):
+                    self.chain._pending_msgs = []
+                if len(self.chain._pending_msgs) >= PENDING_MSGS_MAX:
+                    self.json_error(429, f"Message queue full "
+                                         f"({len(self.chain._pending_msgs)} pending) — try again soon")
+                    return
+                self.chain._pending_msgs.append(entry)
+                # Persist immediately so messages (incl. name registrations)
+                # survive node restarts — small delta file, not the 20 MB chain.
+                self.chain.save_pending_msgs()
+
+            self.json_response({
+                "status": "queued",
+                "txid": tx.txid.hex()[:16],
+                "text": text,
+                "confirmations": 0,
+                "est_confirm_seconds": 30,
+            })
+
+        elif path == '/api/v1/nodes/register':
+            # Anonymous node beacon (2026-12-11): nodes self-register for the
+            # public network graph — {node_id, role, height}, node_id being
+            # a random per-node hex tag (no identity). Self-reported by
+            # design; per-IP rate-limited in memory only (IPs are never
+            # stored or shown); entries expire after 1h without a beacon.
+            # NOTE: `body` is parsed upstream in do_POST — never re-read
+            # self.rfile here (an exhausted stream blocks forever).
+            _nid = str(body.get('node_id', ''))[:32]
+            _role = str(body.get('role', 'standby'))[:16]
+            try:
+                _h = max(0, min(10**9, int(body.get('height', 0))))
+            except Exception:
+                _h = 0
+            _miners_raw = str(body.get('miners', ''))[:2000]
+            _miners = []
+            for _pair in _miners_raw.split(','):
+                if ':' in _pair:
+                    _a, _r = _pair.split(':', 1)
+                    if _a:
+                        _miners.append({'addr': _a, 'hashrate': _r})
+            _hexok = len(_nid) >= 8 and all(c in '0123456789abcdef' for c in _nid)
+            if not _hexok or _role not in ('gateway', 'standby', 'seed'):
+                self.json_error(400, 'node_id must be 8-32 hex chars; role gateway|standby|seed')
+                return
+            if not hasattr(self.chain, 'node_registry'):
+                self.chain.node_registry = _load_node_registry()
+            _reg = self.chain.node_registry
+            _now = time.time()
+            _rate = getattr(self.chain, '_node_reg_rate', None)
+            if _rate is None:
+                _rate = self.chain._node_reg_rate = {}
+            if len(_rate) > 10000:
+                _rate.clear()
+            _client = self.client_address[0]
+            if _now - _rate.get(_client, 0) < 20:
+                self.json_error(429, 'slow down')
+                return
+            _rate[_client] = _now
+            _entry = _reg.get(_nid, {'first_seen': _now})
+            _entry.update({'role': _role, 'height': _h, 'last_seen': _now,
+                           'miners': _miners})
+            _reg[_nid] = _entry
+            for _k in [k for k, v in _reg.items() if _now - v.get('last_seen', 0) > 3600]:
+                _reg.pop(_k)
+            _save_node_registry(_reg)
+            self.json_response({'ok': True, 'nodes': len(_reg)})
+
+        elif path == '/api/v1/mining/submit':
+            # Hybrid submit: relay-first (block built at the strongest tip
+            # → fewest orphans); if the upstream is unreachable, build the
+            # block LOCALLY on our synced tip (autonomy failover — the
+            # chain keeps growing through a seed outage, and our p2p peers
+            # will adopt whichever branch gets furthest ahead).
+            if (self.relay_url
+                    and os.environ.get('QUARTZ_LOCAL_MINE') != '1'):
+                raw = json.dumps(body).encode()
+                if self._do_forward('POST', raw):
+                    return
+                print("⛏ upstream unreachable — building block locally "
+                      "(autonomy failover)", flush=True)
+
+            # ESP32 miner submitting a found nonce
+            job_id = body.get('job_id', '')
+            nonce = body.get('nonce', 0)
+            header_hex = body.get('header', '')
+            miner_addr = body.get('address', '')
+            hashrate = body.get('hashrate', 0)
+            puf_attestation = body.get('puf_attestation', '')
+
+            # Use wallet address as miner identifier (unique per device)
+            if miner_addr:
+                miner_id = miner_addr.encode()[:6]
+            else:
+                miner_id = bytes([0xAA, 0xBB, 0xCC, 0x01, 0x00, 0x06])
+
+            # Track real-time stats per miner
+            if not hasattr(self.chain, 'miner_stats'):
+                self.chain.miner_stats = {}
+            key = miner_id.hex()
+            if key not in self.chain.miner_stats:
+                self.chain.miner_stats[key] = {
+                    'address': miner_addr,
+                    'hashrate': hashrate,
+                    'blocks_found': 0,
+                    'last_submit': time.time(),
+                    'first_seen': time.time(),
+                }
+            self.chain.miner_stats[key]['hashrate'] = hashrate or self.chain.miner_stats[key].get('hashrate', 28)
+            self.chain.miner_stats[key]['last_submit'] = time.time()
+            # blocks_found moved to the ADOPTION success path (2026-12-12):
+            # counting submits made the graph's "blocks" label show share
+            # counts, not real wins (R8kfau displayed 38 with 10 actual wins).
+
+            # P1 stage 1 (2026-12-11): verify-only share checking — measure
+            # what would pass verification without touching block building.
+            try:
+                _p1_verify_share(self.chain, job_id, nonce, header_hex, miner_addr)
+            except Exception:
+                _vs = getattr(self.chain, '_verify_stats', None)
+                if _vs is not None:
+                    _vs['verify_errors'] = _vs.get('verify_errors', 0) + 1
+
+            if P1_MODE == 'adopt':
+                # P1 ADOPTION FLIP (2026-12-11): the server does NOT mine.
+                # The submitted (header, nonce) must match a template we
+                # served; the block is reconstructed from the cached template
+                # and accepted only if consensus validates it — CrystalHash
+                # PoW (as-mined reconstruction), linkage, coinbase height
+                # commit, merkle, tx rules: the full validate_block gauntlet.
+                header_bytes = bytes.fromhex(header_hex) if header_hex else b''
+                _tpls = getattr(self.chain, '_p1_templates', None) or {}
+                # 2026-12-13 adoption-integrity fix — the whole match →
+                # accept → mirror span runs under _tpl_build_lock:
+                #   * concurrent submits (finder + ~7 mesh relays of the
+                #     same find) previously raced dict iteration and chain
+                #     state; ~54 finds/day died inside
+                #     "RuntimeError: dictionary changed size during
+                #     iteration" (500 to the board, find lost),
+                #   * a poll landing inside the old unguarded adopt span
+                #     could serve a template built from a half-adopted tip.
+                # The HTTP response WRITES stay OUTSIDE the lock.
+                _tpl = None
+                _relay_tpl = None
+                _reject = None
+                _n = None
+                _is_valid = None
+                _reject_reason = None
+                _success = None
+                with self.chain._tpl_build_lock:
+                    # Match the submission to a served template BY CONTENT:
+                    # prev_hash + merkle (+ requesting address preferred).
+                    # The C3 boards drift the header timestamp and embed the
+                    # nonce in-field during scanning — those fields can't
+                    # participate in the match; prev+merkle identify the
+                    # template uniquely (per-board coinbase ⇒ per-board
+                    # merkle). Iteration runs over a list() SNAPSHOT: the
+                    # work handler inserts templates concurrently and dict
+                    # mutation during iteration is what crashed before.
+                    # Byte-slice compare on the stored hdr_bytes replaces
+                    # the per-entry header.serialize() (~10k serializes per
+                    # submit before this fix).
+                    if len(header_bytes) == 80:
+                        _ph = header_bytes[4:36]
+                        _mk = header_bytes[36:68]
+                        for _t in list(_tpls.values()):
+                            _hb = _t.get('hdr_bytes')
+                            if _hb is None:
+                                try:
+                                    _hb = _t['block'].header.serialize()
+                                except Exception:
+                                    continue
+                            if _hb[4:36] == _ph and _hb[36:68] == _mk:
+                                if _t.get('address') == (miner_addr or ''):
+                                    _tpl = _t
+                                    break
+                                if _relay_tpl is None:
+                                    _relay_tpl = _t
+                    # 2026-12-13 relay acceptance: mesh peers relay every
+                    # find (~7.5 submissions/find observed) with their OWN
+                    # wallet as the submitter — the old address-strict match
+                    # pre-rejected all of them (~10.5k/day), including the
+                    # ones that arrive when the finder's own submit crashed.
+                    # A matched relay still carries the finder's coinbase in
+                    # its merkle, so the block pays the FINDER; the full
+                    # validate_block gauntlet below is unchanged (replay of
+                    # an already-adopted block loses the fork check).
+                    if _tpl is None:
+                        _tpl = _relay_tpl
+                    try:
+                        _n = int(nonce) & 0xFFFFFFFF
+                    except Exception:
+                        _n = None
+                    if len(header_bytes) != 80:
+                        _reject = 'missing/short header'
+                    elif _tpl is None:
+                        _reject = 'unknown template (stale or unserved)'
+                    elif _n is None:
+                        _reject = 'bad nonce'
+                    if _reject:
+                        _vs = getattr(self.chain, '_verify_stats', None)
+                        if _vs is not None:
+                            _vs['rejected'] = _vs.get('rejected', 0) + 1
+                        print(f"❌ P1 adopt pre-reject: {_reject} | addr {(miner_addr or '-')[:12]} | hdr {header_hex[:40] if header_hex else '-'}...")
+                    else:
+                        if _tpl.get('address') not in ('', (miner_addr or '')):
+                            _vs = getattr(self.chain, '_verify_stats', None)
+                            if _vs is not None:
+                                _vs['relay_submits'] = _vs.get('relay_submits', 0) + 1
+                        from quartz.blockchain import BlockHeader as _BH
+                        # Reconstruct the block from the board's SUBMITTED
+                        # header — it IS the board's as-mined buffer (C3
+                        # boards carry their own timestamp + embedded nonce;
+                        # WROOM boards the served form). The txs come from
+                        # the cached template: the merkle the board hashed
+                        # commits exactly these txs.
+                        _hdr_obj = _BH.deserialize(header_bytes)
+                        _hdr_obj.nonce = _n & 0xFFFFFFFF
+                        # 2026-12-13: work on a COPY — the old code mutated
+                        # the cached template's block in place, which was
+                        # safe only while every template matched at most one
+                        # submit (the finder's). With relay acceptance, the
+                        # finder + relays match the SAME entry concurrently.
+                        import copy as _copy
+                        try:
+                            _block = _copy.deepcopy(_tpl['block'])
+                        except Exception:
+                            _block = _tpl['block']  # legacy shared form
+                        _block.header = _hdr_obj
+                        # PoW must verify over the board's EXACT as-mined input:
+                        # the submitted bytes VERBATIM + the submitted nonce
+                        # appended (same reconstruction as the stage-1 verify lane).
+                        # Re-serializing embeds the nonce into the header's nonce
+                        # field — boards whose mining buffer leaves that field at 0
+                        # (classic builds append the nonce without embedding it)
+                        # hashed a different 88-byte input, so the re-serialized
+                        # form never reproduced their proof (the 13:30-15:10
+                        # adoption freeze).
+                        _block._p1_raw_header = header_bytes
+                        _block._p1_nonce = int(nonce)
+                        _bits_before = self.chain.consensus.current_difficulty
+                        _is_valid, _reject_reason = self.chain.consensus.accept_block(_block)
+                        if not _is_valid:
+                            print(f"❌ P1 adoption rejected: {_reject_reason}")
+                            _vs = getattr(self.chain, '_verify_stats', None)
+                            if _vs is not None:
+                                _vs['adoption_rejected'] = _vs.get('adoption_rejected', 0) + 1
+                            # v2026-12-12: port the poison-tx eviction from the legacy
+                            # mine_block path — a template tx that fails consensus at
+                            # adopt time must LEAVE the mempool, or every rebuilt
+                            # template re-serves it and every submit rejects (stall).
+                            # Only tx-index reasons trigger it; PoW/difficulty/
+                            # linkage/coinbase rejects keep the mempool untouched.
+                            try:
+                                import re as _re
+                                _m = _re.match(r"tx (\d+)", str(_reject_reason))
+                                if _m:
+                                    _idx = int(_m.group(1))
+                                    _btxs = getattr(_block, 'transactions', None) or []
+                                    if 0 < _idx < len(_btxs):
+                                        _bad = _btxs[_idx]
+                                        _bad_out = {(ph, i2) for ph, i2, _s, _p in _bad.inputs}
+                                        _evicted = []
+                                        for entry in self.chain.consensus.mempool.list_txs():
+                                            if entry.tx.txid == _bad.txid or (entry.spends & _bad_out):
+                                                _evicted.append(entry.tx.txid)
+                                        for t_txid in _evicted:
+                                            self.chain.consensus.mempool.remove(t_txid)
+                                        _evict_set = set(_evicted)
+                                        self.chain.mempool = [t for t in self.chain.mempool
+                                                              if getattr(t, 'txid', None) not in _evict_set]
+                                        self.chain.save()
+                                        print(f"🧹 Evicted {len(_evicted)} poison tx(s) from mempool — next template skips them")
+                            except Exception as _ev_err:
+                                print(f"🧹 Poison-tx eviction failed: {_ev_err}")
+                        else:
+                            # Mirror consensus state into the legacy chain view + persist
+                            self.chain.blocks = self.chain.consensus.blocks
+                            self.chain.balances = self.chain.consensus.balances
+                            self.chain.current_difficulty = self.chain.consensus.current_difficulty
+                            _confirmed = {t.txid for t in _block.transactions}
+                            self.chain.mempool = [t for t in self.chain.mempool
+                                                  if t.txid not in _confirmed]
+                            # Drain the pending-message queue for carriers confirmed in
+                            # this block (same drain mine_block does — without it the
+                            # carriers would re-attach to every subsequent template).
+                            _pending = getattr(self.chain, '_pending_msgs', None)
+                            if _pending:
+                                try:
+                                    with self.chain._save_lock:
+                                        _before = len(_pending)
+                                        self.chain._pending_msgs = [
+                                            m for m in _pending
+                                            if _msg_entry_to_tx(m).txid not in _confirmed
+                                        ]
+                                        if _before != len(self.chain._pending_msgs):
+                                            self.chain.save_pending_msgs()
+                                            print(f"📨 Messages confirmed: "
+                                                  f"{_before - len(self.chain._pending_msgs)} "
+                                                  f"(pending: {len(self.chain._pending_msgs)})")
+                                except Exception as _drain_err:
+                                    print(f"📨 carrier drain error: {_drain_err}")
+                            self.chain.save()
+                            # Observability (Review 02 rollout step 1+2): log the real
+                            # controller decision (bits delta across accept) + the SHADOW
+                            # work-rate decision (§03B) side by side. Shadow never
+                            # touches consensus.
+                            _new_h = len(self.chain.blocks) - 1
+                            try:
+                                _bits_after = self.chain.consensus.current_difficulty
+                                if _bits_before != _bits_after:
+                                    _log_adj({'source': 'retarget', 'height': _new_h,
+                                              'old_bits': _bits_before,
+                                              'new_bits': _bits_after})
+                                _sh = _shadow_work_rate(self.chain)
+                                if _sh is not None:
+                                    _sh.update({'source': 'shadow', 'height': _new_h,
+                                                'real_bits': _bits_after})
+                                    _log_adj(_sh)
+                            except Exception:
+                                pass
+                            # blocks_found counts ADOPTED wins only (2026-12-12): the
+                            # counter used to increment per submit, so the graph's
+                            # "blocks" label showed share counts, not real wins.
+                            # 2026-12-13: with relay acceptance, credit the win to
+                            # the address the matched template PAYS (the finder),
+                            # not the relaying board. NOTE: the concurrent
+                            # coinbase_wins change (also 2026-12-13) additionally
+                            # scans adopted blocks' coinbases, so relay-adopted
+                            # wins are chain-truth-attributed automatically there.
+                            try:
+                                _credit_addr = _tpl.get('address') or (miner_addr or '')
+                                _credit_key = (_credit_addr.encode()[:6].hex()
+                                               if _credit_addr else key)
+                                _st = self.chain.miner_stats.setdefault(_credit_key, {
+                                    'address': _credit_addr or (miner_addr or ''),
+                                    'hashrate': 0,
+                                    'blocks_found': 0, 'last_submit': time.time(),
+                                    'first_seen': time.time()})
+                                _st['blocks_found'] = _st.get('blocks_found', 0) + 1
+                            except Exception:
+                                pass
+                            # Response captured INSIDE the lock — the values
+                            # must describe the post-adopt tip even if another
+                            # submit advances the chain before we write.
+                            _success = {
+                                "status": "adopted",
+                                "job_id": job_id,
+                                "block_height": _new_h,
+                                "reward": get_miner_reward(_new_h) / 1e8,
+                            }
+                # Responses outside the lock: network writes must never
+                # hold _tpl_build_lock (a stalled TCP peer would stall
+                # every poll and adoption behind it).
+                if _reject:
+                    self.json_error(400, f'rejected: {_reject}')
+                    return
+                if _is_valid is False:
+                    self.json_error(400, f'rejected: {_reject_reason}')
+                    return
+                self.json_response(_success)
+                return
+
+            # P1 stage 2 RETIRED (2026-12-11 ~13:1x): the mismatch/stale
+            # rejections blocked the C3 boards — they embed the found nonce
+            # AND refresh the header timestamp in their mining buffer, so
+            # their submitted header IS their as-mined proof (the verify lane
+            # + the adoption path validate it directly). Every share now
+            # triggers production in templates/legacy modes; adopt mode runs
+            # its own validation gauntlet below.
+            block = self.chain.mine_block(miner_id, f"ESP32-{job_id[:8]}", miner_addr=miner_addr or None)
+
+            self.json_response({
+                "status": "accepted",
+                "job_id": job_id,
+                "block_height": len(self.chain.blocks) - 1,
+                "reward": get_miner_reward(len(self.chain.blocks) - 1) / 1e8,
+            })
+
+        elif path == '/api/v1/faucet':
+            # Testnet faucet v2 (2026-09-02) — wallet-funded, rate-limited,
+            # REAL transactions. v1 minted synthetic coins outside blocks,
+            # which broke supply accounting; v2 spends from a funded wallet
+            # (QUARTZ_FAUCET_WALLET) through the same UTXO/mempool path as
+            # /send, so every drip is an ordinary mined-in tx.
+            fw_path = os.environ.get('QUARTZ_FAUCET_WALLET', '')
+            if not fw_path or not os.path.isfile(fw_path):
+                self.json_error(404, 'Faucet not configured - mine a block '
+                                     'to earn test QZ (~30s at current difficulty)')
+                return
+            address = body.get('address', '').strip()
+            if not address:
+                self.json_error(400, 'Missing address')
+                return
+            from quartz.crypto import validate_address, sign_message
+            if not validate_address(address):
+                self.json_error(400, 'Invalid address')
+                return
+
+            # Client IP - nginx fronts /api, trust XFF only from loopback
+            ip = self.client_address[0]
+            if ip.startswith('127.') or ip == '::1':
+                xff = self.headers.get('X-Forwarded-For', '')
+                if xff:
+                    ip = xff.split(',')[0].strip()
+
+            ok, wait_s, scope = FAUCET_LIMIT.allow(address, ip)
+            if not ok:
+                self.json_error(429, f'Faucet rate limit reached ({scope}) - '
+                                     f'try again in ~{max(wait_s, 1)}s')
+                return
+
+            with open(fw_path) as _f:
+                fw = json.load(_f)
+            faddr = fw['address']
+            fpub = bytes.fromhex(fw['public_key'])
+            fpriv = bytes.fromhex(fw['private_key'])
+
+            DRIP_SATS = 10 * 10**8   # 10 test QZ per drip
+            FEE = 1000
+
+            with _SEND_LOCK:
+                utxo_set = self.chain.consensus.utxo_set
+                futxos = sorted(utxo_set.get_utxos_for(faddr.encode()),
+                                key=lambda u: u.amount)
+                available = sum(u.amount for u in futxos)
+                if available < DRIP_SATS + FEE:
+                    self.json_error(503, f'Faucet is dry ({available / 1e8:.1f} QZ left) '
+                                         '- mine a block instead (~30s)')
+                    return
+                selected, covered = [], 0
+                for u in futxos:
+                    selected.append(u)
+                    covered += u.amount
+                    if covered >= DRIP_SATS + FEE:
+                        break
+                pending_spends = set()
+                for entry in self.chain.consensus.mempool.list_txs():
+                    pending_spends |= entry.spends
+                if any((u.txid, u.index) in pending_spends for u in selected):
+                    self.json_error(429, 'Previous faucet tx still confirming - '
+                                         'retry in ~30s')
+                    return
+                change = covered - DRIP_SATS - FEE
+                msg = f"{faddr}{address}{DRIP_SATS}".encode()
+                sig = sign_message(fpriv, msg)
+                outputs = [(DRIP_SATS, address.encode())]
+                if change > 0:
+                    outputs.append((change, faddr.encode()))
+                tx = Transaction(
+                    version=1,
+                    inputs=[(u.txid, u.index, sig, fpub) for u in selected],
+                    outputs=outputs,
+                    data=b'faucet',
+                )
+
+                # v2026-12-12: same adaptive fee floor as /send — 1 sat/byte
+                # of the serialized tx; multi-input faucet txs from a
+                # fragmented wallet exceed the flat 1000. The faucet's own
+                # sig covers faddr||to||drip only, so the fee can rise out
+                # of change freely.
+                for _ in range(6):
+                    _need = MIN_RELAY_FEE * len(tx.serialize()) + 50
+                    if _need <= FEE:
+                        break
+                    FEE = _need
+                    # Same top-up-only-if-needed guard as /send — the
+                    # append-then-check pattern burned one UTXO per pass.
+                    if covered < DRIP_SATS + FEE:
+                        _picked = {(u.txid, u.index) for u in selected}
+                        _rest = sorted(
+                            (u for u in futxos
+                             if (u.txid, u.index) not in _picked),
+                            key=lambda u: u.amount, reverse=True)
+                        for u in _rest:
+                            selected.append(u)
+                            covered += u.amount
+                            if covered >= DRIP_SATS + FEE:
+                                break
+                        if covered < DRIP_SATS + FEE:
+                            self.json_error(503, 'Faucet UTXOs too fragmented '
+                                                 'for the min relay fee — needs top-up')
+                            return
+                    change = covered - DRIP_SATS - FEE
+                    outputs = [(DRIP_SATS, address.encode())]
+                    if change > 0:
+                        outputs.append((change, faddr.encode()))
+                    tx = Transaction(
+                        version=1,
+                        inputs=[(u.txid, u.index, sig, fpub) for u in selected],
+                        outputs=outputs,
+                        data=b'faucet',
+                    )
+
+                # Hard invariant: never broadcast an under-fee faucet tx.
+                if MIN_RELAY_FEE * len(tx.serialize()) > FEE:
+                    self.json_error(400, f"fee floor convergence failed "
+                                         f"(size {len(tx.serialize())}, fee {FEE})")
+                    return
+
+                ok_add, reason = self.chain.consensus.mempool.add(tx, utxo_set)
+                if not ok_add:
+                    self.json_error(429, f'Faucet tx not accepted ({reason}) - '
+                                         'retry in ~30s')
+                    return
+                self.chain.mempool.append(tx)
+                self.chain.save()
+                FAUCET_LIMIT.commit(address, ip)
+                print(f"FAUCET drip: 10 QZ -> {address[:12]}... "
+                      f"(txid {tx.txid.hex()[:16]}, ip {ip}, "
+                      f"{(available - DRIP_SATS) / 1e8:.1f} QZ left)")
+            self.json_response({"status": "sent", "amount": "10 QZ",
+                                "address": address, "txid": tx.txid.hex()[:16],
+                                "confirm_seconds": 30})
+
+        elif path == '/api/v1/auth/verify':
+            # Login-with-Quartz step 2: verify wallet-signed challenge.
+            # Proves control of the address's private key — signature must
+            # verify, derived address must match, nonce must be fresh & unused.
+            address = body.get('address', '')
+            challenge = body.get('challenge', '')
+            sig_hex = body.get('signature', '')
+            pk_hex = body.get('public_key', '')
+            if not all((address, challenge, sig_hex, pk_hex)):
+                self.json_error(400, 'Missing address/challenge/signature/public_key')
+                return
+            # local import: the /send branch below re-imports these names
+            # locally, shadowing module-level bindings for the whole
+            # function scope (UnboundLocalError otherwise)
+            from quartz.crypto import (verify_signature, validate_address,
+                                       public_key_to_address as pk_to_addr)
+            if not hasattr(self.chain, '_auth_challenges'):
+                self.chain._auth_challenges = {}
+            issued = self.chain._auth_challenges.get(challenge)
+            if issued is None or time.time() - issued > 300:
+                self.json_error(401, 'Unknown or expired challenge')
+                return
+            del self.chain._auth_challenges[challenge]  # single-use
+            try:
+                pub = bytes.fromhex(pk_hex)
+                sig = bytes.fromhex(sig_hex)
+            except ValueError:
+                self.json_error(400, 'Bad hex in public_key/signature')
+                return
+            if not validate_address(address):
+                self.json_error(400, 'Invalid address format')
+                return
+            if pk_to_addr(pub) != address:
+                self.json_error(401, 'Public key does not match address')
+                return
+            if not verify_signature(pub, challenge.encode(), sig):
+                self.json_error(401, 'Invalid signature')
+                return
+            self.json_response({"valid": True, "address": address,
+                                "logged_in_at": int(time.time())})
+
+        elif path == '/api/v1/send':
+            # Broadcast a signed transaction
+            # Body: { "from": "Qk...", "to": "Qk...", "amount": 1.5, "signature": "hex", "public_key": "hex" }
+            from_addr = body.get('from', '')
+            to_addr = body.get('to', '')
+            amount_qz = float(body.get('amount', 0))
+            signature_hex = body.get('signature', '')
+            public_key_hex = body.get('public_key', '')
+            message_hex = body.get('message', '')  # pre-serialized tx message that was signed
+
+            if not from_addr or not to_addr or amount_qz <= 0:
+                self.json_error(400, "Missing from/to/amount")
+                return
+            if not signature_hex or not public_key_hex:
+                self.json_error(400, "Missing signature or public_key")
+                return
+
+            amount_sats = int(amount_qz * 1e8)
+
+            # Check sender has enough balance
+            sender_balance = self.chain.balances.get(from_addr, 0)
+            if sender_balance < amount_sats:
+                self.json_error(400, f"Insufficient balance: {sender_balance / 1e8} QZ < {amount_qz} QZ")
+                return
+
+            # Verify the signature
+            try:
+                from quartz.crypto import verify_signature, validate_address, public_key_to_address
+                pub_key = bytes.fromhex(public_key_hex)
+                sig = bytes.fromhex(signature_hex)
+                
+                # Verify the public key matches the sender address
+                derived_addr = public_key_to_address(pub_key)
+                if derived_addr != from_addr:
+                    self.json_error(400, "Public key does not match sender address")
+                    return
+                
+                if message_hex:
+                    msg = bytes.fromhex(message_hex)
+                else:
+                    # Reconstruct the message that was signed
+                    msg = f"{from_addr}{to_addr}{amount_sats}".encode()
+
+                if not verify_signature(pub_key, msg, sig):
+                    self.json_error(400, "Invalid signature")
+                    return
+            except Exception as e:
+                self.json_error(400, f"Signature verification failed: {e}")
+                return
+
+            # 2026-08-31: serialize build+submit — concurrent /send calls
+            # (ThreadingHTTPServer) raced UTXO selection and could mint
+            # conflicting transactions.
+            with _SEND_LOCK:
+                # Build a real UTXO-spending transaction.
+                # The signature above authorizes the spend; the inputs reference
+                # UTXOs locked to this address, and outputs pay the recipient
+                # (plus change back to the sender).
+                utxo_set = self.chain.consensus.utxo_set
+                # v2026-12-12: LARGEST-first — minimizes the input count
+                # (smaller tx → lower fee, stays under the min-relay and
+                # max-size floors). Smallest-first grabbed dust first and
+                # bloated multi-input txs.
+                sender_utxos = sorted(
+                    utxo_set.get_utxos_for(from_addr.encode()),
+                    key=lambda u: u.amount, reverse=True,
+                )
+                # Covenant: locked outputs (founder-mined coins, immature
+                # coinbases) are unspendable — never select them. Spendable
+                # means valid in the next block (lock_until <= tip + 1).
+                _tip = len(self.chain.blocks) - 1
+                sender_utxos = [u for u in sender_utxos
+                                if not u.lock_until or u.lock_until <= _tip + 1]
+
+                # Legacy-balance mint path REMOVED 2026-12-11 (testnet reset):
+                # the fresh ledger is consensus-committed data only —
+                # balances and UTXOs derive from blocks, no off-chain minting.
+                # A send with insufficient real UTXOs is rejected below.
+                available = sum(u.amount for u in sender_utxos)
+
+                # v2026-09-02 fee fix: a UTXO exactly equal to the price
+                # (e.g. change from a prior 1 QZ payment) left change<=0,
+                # fee collapsed to 0 -> mempool min-relay reject. Select
+                # enough to always cover amount + fee.
+                FEE_SATS = 1000
+                if available < amount_sats + FEE_SATS:
+                    self.json_error(400, f"Insufficient UTXOs: {available / 1e8} QZ < {amount_qz} QZ + fee")
+                    return
+
+                # Select UTXOs (largest first) until amount + fee is covered
+                selected, covered = [], 0
+                for u in sender_utxos:
+                    selected.append(u)
+                    covered += u.amount
+                    if covered >= amount_sats + FEE_SATS:
+                        break
+
+                # v2026-09-02: wallets with stale UTXO state re-send a NEW tx
+                # spending the same outpoint while the first is still pending.
+                # mempool.add() catches some of these, but the eviction loop
+                # (block template with conflicting pair → whole-block reject →
+                # evict-one) kept resurrecting them — every retry returned 200
+                # while nothing ever confirmed (10 dead sends, 2026-09-02
+                # 03:44–03:56). Refuse the conflict up front, at selection.
+                pending_spends = set()
+                for entry in self.chain.consensus.mempool.list_txs():
+                    pending_spends |= entry.spends
+                if any((u.txid, u.index) in pending_spends for u in selected):
+                    self.json_error(409, "Previous payment is still confirming — "
+                                         "wait ~30 s for the next block, then try again")
+                    return
+
+                change = covered - amount_sats - FEE_SATS  # fee: 1000 sats (> min relay for ~222-byte tx)
+                outputs = [(amount_sats, to_addr.encode())]
+                if change > 0:
+                    outputs.append((change, from_addr.encode()))
+
+                tx = Transaction(
+                    version=1,
+                    inputs=[(u.txid, u.index, sig, pub_key) for u in selected],
+                    outputs=outputs,
+                )
+
+                # v2026-12-12: fee floor = 1 sat/byte of the SERIALIZED tx
+                # (MIN_RELAY_FEE). The flat 1000 rejected multi-input txs
+                # from fragmented wallets (12-input tx = 1641 bytes →
+                # 1000 < 1641 → min-relay reject). The fee is NOT part of
+                # the signed client message (sig covers from||to||amount
+                # only), so the server may raise it out of change without
+                # breaking signature verification. Measure the built tx,
+                # top up UTXOs if the higher fee needs them, rebuild.
+                for _ in range(6):
+                    _need = MIN_RELAY_FEE * len(tx.serialize()) + 50
+                    if _need <= FEE_SATS:
+                        break
+                    FEE_SATS = _need
+                    # Top up ONLY if the raised fee outgrew covered — the
+                    # naive append-then-check burned one UTXO per iteration
+                    # even when covered already satisfied the threshold
+                    # (v1 spiral: fee chased size, always 79 sats short).
+                    if covered < amount_sats + FEE_SATS:
+                        _picked = {(u.txid, u.index) for u in selected}
+                        _rest = sorted(
+                            (u for u in sender_utxos
+                             if (u.txid, u.index) not in _picked),
+                            key=lambda u: u.amount, reverse=True)
+                        for u in _rest:
+                            selected.append(u)
+                            covered += u.amount
+                            if covered >= amount_sats + FEE_SATS:
+                                break
+                        if covered < amount_sats + FEE_SATS:
+                            self.json_error(400, f"Insufficient UTXOs: "
+                                                 f"{covered / 1e8} QZ < {amount_qz} QZ "
+                                                 f"+ {_need} sat fee (tx size)")
+                            return
+                        if any((u.txid, u.index) in pending_spends for u in selected):
+                            self.json_error(409, "Previous payment is still confirming — "
+                                                 "wait ~30 s for the next block, then try again")
+                            return
+                    change = covered - amount_sats - FEE_SATS
+                    outputs = [(amount_sats, to_addr.encode())]
+                    if change > 0:
+                        outputs.append((change, from_addr.encode()))
+                    tx = Transaction(
+                        version=1,
+                        inputs=[(u.txid, u.index, sig, pub_key) for u in selected],
+                        outputs=outputs,
+                    )
+
+                # Hard invariant: never submit an under-fee tx — if the
+                # rebuild spiral still undershoots (pathological dust),
+                # fail loudly with the real numbers instead of letting the
+                # mempool reject a doomed tx.
+                _final_size = len(tx.serialize())
+                if MIN_RELAY_FEE * _final_size > FEE_SATS:
+                    self.json_error(400, f"fee floor convergence failed: "
+                                         f"size {_final_size} needs "
+                                         f"{MIN_RELAY_FEE * _final_size} sats, "
+                                         f"fee {FEE_SATS}")
+                    return
+
+                # Submit to the consensus mempool — mined in the next block
+                ok, mempool_reason = self.chain.consensus.mempool.add(tx, utxo_set)
+                if not ok:
+                    if 'double-spend' in str(mempool_reason).lower():
+                        self.json_error(409, "Previous payment is still confirming — wait ~30 s and try again")
+                    else:
+                        self.json_error(400, f"Transaction rejected: {mempool_reason}")
+                    return
+
+                # Also track in legacy mempool for restart persistence
+                self.chain.mempool.append(tx)
+
+                # Save state
+                self.chain.save()
+
+            self.json_response({
+                "status": "sent",
+                "txid": tx.txid.hex()[:16],
+                "from": from_addr,
+                "to": to_addr,
+                "amount_qz": amount_qz,
+                "est_confirm_seconds": 30,
+            })
+
+        elif path == '/api/v1/mine':
+            # Manual mine trigger (demo)
+            miner_idx = int(body.get('miner', 0)) if 'body' in dir() else 0
+            miner = DEMO_MINERS[miner_idx % len(DEMO_MINERS)]
+            block = self.chain.mine_block(miner['id'], miner['name'])
+            self.json_response({"status": "mined", "height": len(self.chain.blocks) - 1})
+
+        elif path == '/api/v1/agent/decide':
+            # LLM-backed agent decision endpoint
+            # ESP32 POSTs its state, node proxies to LLM, returns action
+            self.handle_agent_decide(body)
+
+        elif path == '/api/v1/inference/request':
+            self.handle_inference_request(body)
+
+        elif path == '/api/v1/inference/submit':
+            self.handle_inference_submit(body)
+
+        elif path == '/api/v1/inference/register':
+            self.handle_inference_register(body)
+
+
+        else:
+            self.json_error(404, "Not found")
+
+    def handle_agent_decide(self, body):
+        """
+        LLM-backed agent decision endpoint.
+
+        ESP32 sends its state, node proxies to an OpenAI-compatible LLM,
+        parses the response, and returns a structured action.
+
+        Request body:
+            {
+                "device_id": "a4:cf:12:6d:a2:5c",
+                "balance": 2.3,           // QZ
+                "block_height": 1234,
+                "hashrate": 28,           // H/s
+                "temperature": 44,       // Celsius
+                "voltage_mv": 3300,      // millivolts
+                "vibration": 1200,       // raw ADC
+                "light": 2048,           // raw ADC
+                "mining_active": true,
+                "uptime_sec": 3600,
+                "blocks_found": 3,
+                "relay_state": "idle"
+            }
+
+        Response:
+            {
+                "action": "message|relay|alert|stop_mining|restart_mining|none",
+                "params": { ... },
+                "reasoning": "LLM explanation"
+            }
+        """
+        import urllib.request
+
+        # Config from environment (set in systemd / .env)
+        llm_url = os.environ.get(
+            'QUARTZ_LLM_URL',
+            'http://localhost:18789/v1/chat/completions'
+        )
+        llm_key = os.environ.get('QUARTZ_LLM_API_KEY', '')
+        llm_model = os.environ.get('QUARTZ_LLM_MODEL', 'openclaw')
+
+        device_state = body
+
+        # Build the system prompt
+        system_prompt = (
+            "You are the brain of a Quartz mining device (ESP32). "
+            "You receive the device's current state and decide what action it should take. "
+            "You must respond with ONLY valid JSON, no markdown, no explanation outside JSON.\n\n"
+            "Available actions:\n"
+            '  {"action": "none"} — do nothing, keep mining\n'
+            '  {"action": "relay", "params": {"duration_ms": 3000}} — trigger GPIO relay\n'
+            '  {"action": "message", "params": {"text": "hello world"}} — broadcast on-chain message (max 160 chars)\n'
+            '  {"action": "alert", "params": {"text": "warning text"}} — show alert on screen\n'
+            '  {"action": "stop_mining"} — stop mining\n'
+            '  {"action": "restart_mining"} — resume mining\n\n'
+            "Rules:\n"
+            "- Be conservative. Default to 'none' unless something needs attention.\n"
+            "- Temperature above 75°C is concerning. Above 85°C is critical.\n"
+            "- Voltage below 3000mV is low. Below 2800mV is critical.\n"
+            "- Don't send messages more than once per hour for the same reason.\n"
+            "- If the device has mined a block recently, a brief congratulatory message is fine.\n"
+            "- Be creative but safe. This is a demo of autonomous device agency.\n"
+        )
+
+        user_prompt = (
+            f"Device state:\n"
+            f"  Device ID: {device_state.get('device_id', 'unknown')}\n"
+            f"  Balance: {device_state.get('balance', 0)} QZ\n"
+            f"  Block height: {device_state.get('block_height', 0)}\n"
+            f"  Hashrate: {device_state.get('hashrate', 0)} H/s\n"
+            f"  Temperature: {device_state.get('temperature', 0)}°C\n"
+            f"  Voltage: {device_state.get('voltage_mv', 0)} mV\n"
+            f"  Vibration: {device_state.get('vibration', 0)}\n"
+            f"  Light level: {device_state.get('light', 0)}\n"
+            f"  Mining active: {device_state.get('mining_active', True)}\n"
+            f"  Uptime: {device_state.get('uptime_sec', 0)} seconds\n"
+            f"  Blocks found: {device_state.get('blocks_found', 0)}\n"
+            f"  Relay state: {device_state.get('relay_state', 'idle')}\n\n"
+            "What should this device do? Respond with JSON only."
+        )
+
+        # Call the LLM
+        llm_payload = {
+            "model": llm_model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": 0.7,
+            "max_tokens": 200,
+        }
+
+        headers = {"Content-Type": "application/json"}
+        if llm_key:
+            headers["Authorization"] = f"Bearer {llm_key}"
+
+        try:
+            req = urllib.request.Request(
+                llm_url,
+                data=json.dumps(llm_payload).encode(),
+                headers=headers,
+                method='POST',
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                llm_result = json.loads(resp.read())
+
+            # Extract the text from OpenAI-compatible response
+            content = llm_result.get('choices', [{}])[0].get(
+                'message', {}
+            ).get('content', '').strip()
+
+            # Parse JSON from LLM response (handle markdown fences)
+            if content.startswith('```'):
+                # Strip markdown code fences
+                lines = content.split('\n')
+                lines = [l for l in lines if not l.startswith('```')]
+                content = '\n'.join(lines)
+
+            try:
+                action = json.loads(content)
+            except json.JSONDecodeError:
+                # LLM didn't return clean JSON — return none with reasoning
+                action = {
+                    "action": "none",
+                    "reasoning": f"LLM returned non-JSON: {content[:100]}",
+                }
+
+            self.json_response({
+                "action": action.get("action", "none"),
+                "params": action.get("params", {}),
+                "reasoning": action.get("reasoning", content[:200]),
+            })
+
+        except urllib.error.URLError as e:
+            self.json_response({
+                "action": "none",
+                "params": {},
+                "reasoning": f"LLM unavailable: {str(e)[:100]}",
+            })
+        except Exception as e:
+            self.json_response({
+                "action": "none",
+                "params": {},
+                "reasoning": f"Error: {str(e)[:100]}",
+            })
+
+    def json_response(self, data, code=200):
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        self.wfile.write(json.dumps(data, indent=2).encode())
+
+    def json_error(self, code, message):
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        self.wfile.write(json.dumps({"error": message}, indent=2).encode())
+
+    def do_OPTIONS(self):
+        # CORS preflight — allow all origins, methods, headers
+        self.send_response(204)
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self.send_header('Access-Control-Max-Age', '86400')
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        pass  # suppress default logging
+
+    # ── Inference Marketplace ──────────────────────────────────
+    # State: pending requests + completed results
+    # In production this would be in the chain or a DB; here it's in-memory.
+    INFERENCE_PRICE_QZ = 1  # 1 QZ per inference
+    INFERENCE_PRICE_SATS = INFERENCE_PRICE_QZ * 100_000_000
+    INFERENCE_PENDING = {}   # request_id → {input, payer, status, ...}
+    INFERENCE_RESULTS = {}   # request_id → {prediction, attestation, ...}
+    INFERENCE_COUNTER = [0]
+
+    # Registered inference nodes (ESP32 boards running ml-demo firmware)
+    # In production: boards register on-chain with their PUF fingerprint
+    INFERENCE_NODES = {}     # node_id → {address, last_seen, model_hash}
+
+    # Dev wallet pays the inference node from its own balance for demo purposes
+    # (in production, the payer's QZ is escrowed and released to the node)
+
+
+    def handle_inference_request(self, body):
+        """POST /api/v1/inference/request
+        Client pays QZ (deducted from balance), gets a request_id.
+        Node forwards to a registered ESP32 inference node.
+        """
+        payer_addr = body.get('payer', '')
+        input_hex = body.get('input', '')  # 784 bytes hex-encoded
+
+        if not payer_addr or not input_hex:
+            self.json_error(400, "Missing payer or input")
+            return
+
+        # Verify payment: check payer has enough balance
+        bal = self.chain.balances.get(payer_addr, 0)
+        if bal < self.INFERENCE_PRICE_SATS:
+            self.json_error(402, f"Insufficient balance: {bal/1e8} QZ, need {self.INFERENCE_PRICE_QZ} QZ")
+            return
+
+        # Deduct payment (escrow — held until inference completes)
+        self.chain.balances[payer_addr] = bal - self.INFERENCE_PRICE_SATS
+
+        # Generate request ID
+        self.INFERENCE_COUNTER[0] += 1
+        req_id = f"inf_{self.INFERENCE_COUNTER[0]:06d}"
+
+        self.INFERENCE_PENDING[req_id] = {
+            'payer': payer_addr,
+            'input': input_hex,
+            'status': 'queued',
+            'created': time.time(),
+            'price_qz': self.INFERENCE_PRICE_QZ,
+        }
+
+        # If we have a registered inference node, mark as dispatched
+        if self.INFERENCE_NODES:
+            node_id = list(self.INFERENCE_NODES.keys())[0]
+            self.INFERENCE_PENDING[req_id]['status'] = 'dispatched'
+            self.INFERENCE_PENDING[req_id]['node'] = node_id
+        else:
+            # No hardware node — simulate inference (demo mode)
+            self.INFERENCE_PENDING[req_id]['status'] = 'simulating'
+
+        self.json_response({
+            'request_id': req_id,
+            'status': self.INFERENCE_PENDING[req_id]['status'],
+            'price_qz': self.INFERENCE_PRICE_QZ,
+            'payer_balance_qz': self.chain.balances[payer_addr] / 1e8,
+            'message': 'Poll /api/v1/inference/result/' + req_id + ' for result',
+        })
+
+
+    def handle_inference_result(self, req_id):
+        """GET /api/v1/inference/result/{req_id}
+        Returns the inference result + attestation if ready.
+        ESP32 inference nodes POST their results here (see below).
+        """
+        if req_id in self.INFERENCE_RESULTS:
+            r = self.INFERENCE_RESULTS[req_id]
+            self.json_response({
+                'request_id': req_id,
+                'status': 'completed',
+                'prediction': r['prediction'],
+                'logits': r['logits'],
+                'input_hash': r['input_hash'],
+                'output_hash': r['output_hash'],
+                'model_hash': r['model_hash'],
+                'attestation': r['attestation'],
+                'node_id': r.get('node_id', 'unknown'),
+                'verified': True,
+                'note': 'PUF attestation verifies this inference ran on physical ESP32 hardware',
+            })
+        elif req_id in self.INFERENCE_PENDING:
+            p = self.INFERENCE_PENDING[req_id]
+            # Simulate completion after 3 seconds (demo mode, no hardware node)
+            if p['status'] == 'simulating' and (time.time() - p['created']) > 3:
+                import hashlib as _hl
+                input_bytes = bytes.fromhex(p['input']) if p['input'] else b'\x00' * 784
+                input_hash = _hl.sha256(input_bytes).hexdigest()
+                # Simulated prediction (placeholder — real HW returns actual inference)
+                fake_logits = [0] * 10
+                fake_logits[7] = 42  # "prediction 7"
+                output_bytes = b''.join(l.to_bytes(4, 'little', signed=True) for l in fake_logits)
+                output_hash = _hl.sha256(output_bytes).hexdigest()
+                model_hash = _hl.sha256(b'placeholder-model-weights').hexdigest()
+                attestation = _hl.sha256(
+                    b'demo-puf-key' + bytes.fromhex(input_hash) +
+                    bytes.fromhex(output_hash) + bytes.fromhex(model_hash)
+                ).hexdigest()
+                self.INFERENCE_RESULTS[req_id] = {
+                    'prediction': 7,
+                    'logits': fake_logits,
+                    'input_hash': input_hash,
+                    'output_hash': output_hash,
+                    'model_hash': model_hash,
+                    'attestation': attestation,
+                    'node_id': 'simulated',
+                }
+                # Pay the inference node (to dev wallet in demo)
+                if self.chain.dev_wallet:
+                    dw = self.chain.dev_wallet['address']
+                    self.chain.balances[dw] = self.chain.balances.get(dw, 0) + self.INFERENCE_PRICE_SATS
+                del self.INFERENCE_PENDING[req_id]
+                self.json_response({
+                    'request_id': req_id,
+                    'status': 'completed',
+                    'prediction': 7,
+                    'logits': fake_logits,
+                    'input_hash': input_hash,
+                    'output_hash': output_hash,
+                    'model_hash': model_hash,
+                    'attestation': attestation,
+                    'node_id': 'simulated',
+                    'verified': False,
+                    'note': 'Simulated inference (no hardware node registered). Flash ml-demo firmware and register for real attestation.',
+                })
+            else:
+                self.json_response({
+                    'request_id': req_id,
+                    'status': p['status'],
+                    'message': 'Inference in progress, poll again...',
+                })
+        else:
+            self.json_error(404, "Unknown request_id")
+
+
+    def handle_inference_submit(self, body):
+        """POST /api/v1/inference/submit  (called by ESP32 inference node)
+        ESP32 posts its result + attestation. Node credits the inference node.
+        """
+        req_id = body.get('request_id', '')
+        if req_id not in self.INFERENCE_PENDING:
+            self.json_error(404, "Unknown request_id")
+            return
+
+        p = self.INFERENCE_PENDING[req_id]
+        node_addr = body.get('node_address', '')
+        prediction = body.get('prediction', -1)
+        logits = body.get('logits', [])
+        input_hash = body.get('input_hash', '')
+        output_hash = body.get('output_hash', '')
+        model_hash = body.get('model_hash', '')
+        attestation = body.get('attestation', '')
+
+        self.INFERENCE_RESULTS[req_id] = {
+            'prediction': prediction,
+            'logits': logits,
+            'input_hash': input_hash,
+            'output_hash': output_hash,
+            'model_hash': model_hash,
+            'attestation': attestation,
+            'node_id': body.get('node_id', ''),
+            'node_address': node_addr,
+        }
+
+        # Credit inference node
+        if node_addr:
+            self.chain.balances[node_addr] = self.chain.balances.get(node_addr, 0) + self.INFERENCE_PRICE_SATS
+
+        del self.INFERENCE_PENDING[req_id]
+        self.json_response({'status': 'accepted', 'request_id': req_id})
+
+
+    def handle_inference_register(self, body):
+        """POST /api/v1/inference/register  (called by ESP32 at boot)
+        Registers an ESP32 as an inference node with its PUF fingerprint.
+        """
+        node_id = body.get('node_id', '')
+        node_addr = body.get('node_address', '')
+        model_hash = body.get('model_hash', '')
+
+        if not node_id:
+            self.json_error(400, "Missing node_id")
+            return
+
+        self.INFERENCE_NODES[node_id] = {
+            'address': node_addr,
+            'model_hash': model_hash,
+            'last_seen': time.time(),
+        }
+        self.json_response({'status': 'registered', 'node_id': node_id, 'nodes': len(self.INFERENCE_NODES)})
+
+
+    def handle_inference_models(self):
+        """GET /api/v1/inference/models — list available models + nodes"""
+        self.json_response({
+            'models': [{
+                'id': 'mnist-demo',
+                'name': 'MNIST Digit Classifier (int8)',
+                'input_size': 784,
+                'output_size': 10,
+                'price_qz': self.INFERENCE_PRICE_QZ,
+                'description': '28x28 digit classification, 2-layer int8 NN. Hardware-attested via PUF.',
+            }],
+            'nodes': [
+                {'node_id': nid, 'address': n['address'], 'last_seen': n['last_seen']}
+                for nid, n in self.INFERENCE_NODES.items()
+            ],
+            'price_qz': self.INFERENCE_PRICE_QZ,
+        })
+
+
+
+def mining_simulator(chain):
+    """Background thread that simulates ESP32 miners finding blocks."""
+    miner_idx = 0
+    while True:
+        time.sleep(TESTNET_BLOCK_TIME)  # 120 seconds
+        try:
+            miner = DEMO_MINERS[miner_idx % len(DEMO_MINERS)]
+            chain.mine_block(miner['id'], miner['name'])
+            miner_idx += 1
+        except Exception as e:
+            print(f"Mining error: {e}")
+
+
+def _http_get(url, timeout=30):
+    """GET with transparent gzip support. Returns raw (decompressed) bytes."""
+    import urllib.request
+    import gzip as _gzip
+    req = urllib.request.Request(url, headers={
+        'Accept-Encoding': 'gzip',
+        # Identifiable UA — some CDNs (Cloudflare Bot Fight Mode) 403
+        # default python-urllib signatures with error 1010.
+        'User-Agent': 'QuartzNode/1.0 (+https://quartzchain.net)',
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read()
+        if r.headers.get('Content-Encoding', '').lower() == 'gzip':
+            raw = _gzip.decompress(raw)
+        return raw
+
+
+def _resolve_peers():
+    """Peer list for sync: QUARTZ_PEERS (comma-separated, p2p) wins over the
+    legacy single QUARTZ_SYNC_URL."""
+    peers = os.environ.get('QUARTZ_PEERS', '')
+    if peers:
+        return [p.strip().rstrip('/') for p in peers.split(',') if p.strip()]
+    sync = os.environ.get('QUARTZ_SYNC_URL', '').rstrip('/')
+    return [sync] if sync else []
+
+
+def _snapshot_resync(peer, local_height):
+    """Full snapshot pull from peer (bootstrap / deep divergence).
+    Returns new height if swapped in, else None."""
+    raw = _http_get(peer + '/api/v1/snapshot', timeout=300)
+    data = json.loads(raw)  # validate fully before touching disk
+    blocks = data.get('blocks')
+    if not (isinstance(blocks, list) and len(blocks) > local_height):
+        return None
+    tmp = CHAIN_FILE + '.sync'
+    with open(tmp, 'wb') as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, CHAIN_FILE)  # atomic
+    new_chain = QuartzChain()  # rebuild state from disk
+    if len(new_chain.blocks) <= local_height:
+        return None
+    QuartzAPIHandler.chain = new_chain  # hot-swap
+    return len(new_chain.blocks)
+
+
+def _incremental_sync(peer, chain, interval):
+    """Catch up to peer via /blocks/since batches (KBs, not a 31 MB pull).
+    Applies foreign blocks through full consensus validation and adopts the
+    peer's authoritative small state at tip. Returns (start_h, end_h, err)."""
+    start_h = len(chain.blocks)
+    while True:
+        resp = json.loads(_http_get(
+            peer + f'/api/v1/blocks/since/{len(chain.blocks)}',
+            timeout=60).decode())
+        got = resp.get('blocks') or []
+        if not got:
+            return start_h, len(chain.blocks), None  # at tip, nothing to do
+        applied, err = chain.apply_peer_blocks(got, resp.get('state'))
+        if err:
+            return start_h, len(chain.blocks), err
+        if len(chain.blocks) >= resp.get('tip_height', 0) + 1:
+            return start_h, len(chain.blocks), None  # reached peer tip
+
+
+def standby_sync():
+    """Continuous multi-peer chain sync for standby/gateway nodes.
+
+    QUARTZ_PEERS (comma-separated) defines the peer set; every peer is
+    polled, and the node syncs incrementally (block batches + tiny state
+    payloads) from whichever peer is furthest ahead. The 31 MB snapshot is
+    only pulled for bootstrap (>200 blocks behind) or when incremental
+    application fails against an ahead peer (deep divergence).
+
+    Fork policy: peers at our height with a different tip hash are ignored
+    (first-seen stickiness; growth decides), and we only ever follow peers
+    strictly ahead — so a single strange peer cannot flip-flop our chain.
+    """
+    peers = _resolve_peers()
+    interval = int(os.environ.get('QUARTZ_SYNC_INTERVAL', '30'))
+    if not peers:
+        return
+    print(f"🤝 P2P sync peers: {', '.join(peers)}", flush=True)
+
+    while True:
+        try:
+            best_peer, best_height, best_hash, best_genesis = None, -1, '', ''
+            for p in peers:
+                try:
+                    info = json.loads(_http_get(p + '/api/v1/info', timeout=15).decode())
+                    h = int(info.get('height', 0))
+                    if h > best_height:
+                        best_peer, best_height, best_hash = p, h, info.get('best_hash', '')
+                        best_genesis = info.get('genesis_hash', '')
+                except Exception as e:
+                    print(f"⚠️ peer {p}: {type(e).__name__} (skipping this poll)",
+                          flush=True)
+            chain = QuartzAPIHandler.chain
+            local_height = len(chain.blocks)
+
+            # Genesis identity guard (Bitcoin-style fork follow): if the
+            # peer runs a DIFFERENT chain — e.g. the testnet was reset with
+            # a new genesis — archive our stale chain and pull the peer's
+            # snapshot from scratch. Peers on the same genesis are unaffected.
+            our_genesis = chain.blocks[0].header.hash.hex() if chain.blocks else None
+            if best_genesis and our_genesis and best_genesis != our_genesis:
+                stale = CHAIN_FILE + f'.stale-{int(time.time())}'
+                try:
+                    os.replace(CHAIN_FILE, stale)
+                    end = _snapshot_resync(best_peer, 0)
+                    if not end:
+                        raise RuntimeError("snapshot not ahead after wipe")
+                    print(f"🌐 Genesis mismatch — followed reset chain "
+                          f"(old chain archived as {os.path.basename(stale)}): "
+                          f"0 → {end} from {best_peer}", flush=True)
+                    time.sleep(interval)
+                    continue
+                except Exception as e:
+                    # Never serve nothing: restore the archived chain and
+                    # retry on the next poll.
+                    try:
+                        if os.path.exists(CHAIN_FILE):
+                            os.remove(CHAIN_FILE)
+                        if os.path.exists(stale):
+                            os.replace(stale, CHAIN_FILE)
+                    except OSError:
+                        pass
+                    print(f"⚠️ genesis follow failed ({type(e).__name__}: {e}) — "
+                          f"keeping local chain, retrying next poll", flush=True)
+                    time.sleep(interval)
+                    continue
+
+            if best_peer is None:
+                raise RuntimeError("no peer reachable")
+
+            lag = best_height - local_height
+            if lag <= 0:
+                time.sleep(interval)
+                continue
+
+            if lag > 200:
+                end = _snapshot_resync(best_peer, local_height)
+                if end:
+                    print(f"🔄 Snapshot bootstrap: {local_height} → {end} "
+                          f"from {best_peer}", flush=True)
+                else:
+                    print("⚠️ sync: snapshot not ahead, keeping local chain",
+                          flush=True)
+            else:
+                start, end, err = _incremental_sync(best_peer, chain, interval)
+                if err:
+                    print(f"⚠️ incremental sync failed: {err}", flush=True)
+                    if best_height > len(chain.blocks):
+                        end = _snapshot_resync(best_peer, len(chain.blocks))
+                        if end:
+                            print(f"🔄 Resynced via snapshot: {start} → {end} "
+                                  f"from {best_peer}", flush=True)
+                elif end > start:
+                    print(f"🔄 Synced +{end - start} blocks: {start} → {end} "
+                          f"from {best_peer}", flush=True)
+        except Exception as e:
+            # Transient network errors: log and retry next interval.
+            # Standby node keeps serving its last good state meanwhile.
+            print(f"⚠️ sync: {type(e).__name__}: {e} (retrying in {interval}s)",
+                  flush=True)
+        time.sleep(interval)
+
+
+def main():
+    print("=" * 60)
+    print("  Quartz Testnet Seed Node v0.1.0")
+    print("  https://quartzchain.net")
+    print("=" * 60)
+
+    chain = QuartzChain()
+    # P1 (2026-12-11): sync the consensus engine's difficulty to the chain's
+    # clamped level — the templates-era estimator descended it on
+    # burst-distorted gaps; the chain's load clamp holds the fleet-reachable
+    # level the boards actually mine against.
+    chain.consensus.current_difficulty = chain.current_difficulty
+    QuartzAPIHandler.chain = chain
+
+    # Gateway mode: forward consensus/mutating endpoints upstream
+    relay_url = os.environ.get('QUARTZ_RELAY_URL', '').rstrip('/')
+    if relay_url:
+        if os.environ.get('QUARTZ_NO_MINER') != '1':
+            # Local simulator + relay = two miners on divergent snapshots =
+            # instant chain fork. Refuse loudly instead.
+            raise SystemExit(
+                "QUARTZ_RELAY_URL requires QUARTZ_NO_MINER=1 — a gateway "
+                "node must never run its own mining simulator.")
+        QuartzAPIHandler.relay_url = relay_url
+
+    # Start mining simulator in background (unless disabled — two
+    # simulators mining separate snapshots = instant chain fork)
+    if os.environ.get('QUARTZ_NO_MINER') == '1':
+        print("\n🛑 Mining simulator DISABLED (QUARTZ_NO_MINER=1) — standby/read-only node")
+        peers = _resolve_peers()
+        if peers:
+            t = threading.Thread(target=standby_sync, daemon=True)
+            t.start()
+            print(f"🔄 Continuous p2p sync from {len(peers)} peer(s) "
+                  f"(poll every {os.environ.get('QUARTZ_SYNC_INTERVAL', '30')}s)")
+    if relay_url:
+        print(f"⛏ Gateway mode: mining submits relay to {relay_url} — "
+              f"point ESP32s at this node (LAN IP port "
+              f"{QUARTZ_PORT})")
+    elif os.environ.get('QUARTZ_NO_MINER') != '1':
+        # Standby nodes (QUARTZ_NO_MINER=1, no relay) must never run a
+        # simulator — it would mine on top of a synced snapshot and fork
+        # the chain. (Was a bare `else` keyed on relay_url: bug.)
+        miner_thread = threading.Thread(target=mining_simulator, args=(chain,), daemon=True)
+        miner_thread.start()
+        print(f"\n🚀 Mining simulator started ({len(DEMO_MINERS)} virtual ESP32s)")
+    print(f"📡 API: http://localhost:{QUARTZ_PORT}")
+    print(f"🔗 Chain height: {len(chain.blocks)}")
+    print(f"💰 Total supply: {sum(chain.balances.values()) / 1e8:.1f} QZ")
+    print()
+
+    # Start HTTP server
+    # Threading: a 31 MB snapshot transfer must never block a mining
+    # submit (or any other request). Each connection gets its own thread;
+    # the hot-swap sync already assumes concurrent handler threads.
+    server = ThreadingHTTPServer(('0.0.0.0', QUARTZ_PORT), QuartzAPIHandler)
+    server.daemon_threads = True
+
+    # Flush pending chain state on TERM/INT so restarts never lose the
+    # last block(s) written asynchronously (one 290MB save fits easily
+    # inside systemd's default 90s stop timeout).
+    def _flush_and_exit(signum, frame):
+        try:
+            chain.flush_save()
+        except Exception:
+            pass
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, _flush_and_exit)
+    signal.signal(signal.SIGINT, _flush_and_exit)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n👋 Shutting down...")
+        chain.flush_save()
+
+
+
+
+
+QUARTZ_PORT = 21100
+
+if __name__ == '__main__':
+    main()

@@ -106,6 +106,17 @@ bool quartz_efuse_is_provisioned(void) {
 #endif
 }
 
+qz_err_t quartz_efuse_get_key(uint8_t key_out[32]) {
+#ifdef ESP_PLATFORM
+    if (!quartz_efuse_is_provisioned()) return QZ_ERR_INVALID;
+    esp_err_t ret = esp_efuse_read_block(QZ_EFUSE_BLOCK, key_out, 0, 256);
+    if (ret != ESP_OK) return QZ_ERR_INVALID;
+    return QZ_OK;
+#else
+    return QZ_ERR_INVALID;
+#endif
+}
+
 qz_err_t quartz_efuse_provision(uint8_t key_out[32]) {
     if (quartz_efuse_is_provisioned()) {
         ESP_LOGE(TAG, "eFuse already provisioned — cannot re-provision");

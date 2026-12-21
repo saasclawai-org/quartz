@@ -1,0 +1,612 @@
+--- testnet.py.orig	2026-12-13 11:11:27.206594601 +0000
++++ testnet.py	2026-12-13 11:12:45.436419631 +0000
+@@ -352,6 +352,13 @@
+         self.blocks = []
+         self.mempool = []
+         self._save_lock = threading.Lock()  # mining thread + HTTP threads race otherwise
++        # 2026-12-13 cadence/adoption-integrity fix: one lock guarding BOTH
++        # the /mining/work template-build span and the /mining/submit adopt
++        # span. Without it a poll could build a template from a half-adopted
++        # tip (serving stale work), and two concurrent submits (finder +
++        # mesh relays) could race chain state. Lock order:
++        # _tpl_build_lock -> _save_lock (never the reverse).
++        self._tpl_build_lock = threading.Lock()
+         # 2026-12-08 async persistence: chain.json passed 290MB and the
+         # synchronous save inside block acceptance made every submit take
+         # 6-10s — beyond ESP32 firmware HTTP timeouts (GitHub issue #1).
+@@ -1189,6 +1196,7 @@
+             'shares': 0, 'structural_pass': 0, 'unknown_job': 0,
+             'header_mismatch': 0, 'pow_pass': 0, 'pow_fail': 0,
+             'verify_errors': 0, 'queue_dropped': 0,
++            'relay_submits': 0,  # 2026-12-13: mesh-relay submissions matched by content
+         }
+ 
+     q = getattr(chain, '_verify_queue', None)
+@@ -1650,85 +1658,121 @@
+                 # merkle-bound coinbase paying this board + pending txs. The
+                 # board hashes the 80-byte header verbatim; on submit the
+                 # cached template is reconstructed and adopted (adopt mode).
+-                _mid = (miner_addr.encode()[:6] if miner_addr
+-                        else bytes([0xAA, 0xBB, 0xCC, 0x01, 0x00, 0x06]))
+-                _tpl_block = self.chain.consensus.build_block_template(
+-                    _mid, miner_addr=miner_addr or None)
+-                # Difficulty single-source-of-truth: the served target_bits
+-                # and the header's embedded field must BOTH be the chain's
+-                # current difficulty — build_block_template embeds
+-                # get_expected_difficulty(height), whose gap-history
+-                # computation diverges during stalls (11 vs 13).
+-                _tpl_block.header.difficulty_target = self.chain.current_difficulty
+-                print(f"🔧 P1 tpl: chain.current_difficulty={self.chain.current_difficulty} header.difficulty={_tpl_block.header.difficulty_target} consensus.current_difficulty={self.chain.consensus.current_difficulty}")
+-                # Attach pending messages as zero-fee data-carrier txs (same
+-                # rule as mine_block). P1 adopt reconstructs the adopted block
+-                # from this cached template, so carriers must be merkle-bound
+-                # HERE — mine_block's attach path only fires when the seed's
+-                # own simulator wins a block, which the fleet never lets
+-                # happen (2026-12-12: messages queued since the adopt flip
+-                # never confirmed).
+-                _pending = getattr(self.chain, '_pending_msgs', [])
+-                if _pending:
+-                    _carriers = []
+-                    for entry in list(_pending):
+-                        if (len(_tpl_block.transactions)
+-                                + len(_carriers) + 1 >= MAX_BLOCK_TXS):
+-                            break
+-                        _ctx = _msg_entry_to_tx(entry)
+-                        if any(t.txid == _ctx.txid for t in _carriers):
+-                            continue
+-                        _carriers.append(_ctx)
+-                    if _carriers:
+-                        _tpl_block.transactions = (list(_tpl_block.transactions)
+-                                                   + _carriers)
+-                        _tpl_block.build_header()
+-                        print(f"📨 tpl: attached {len(_carriers)} message "
+-                              f"carrier(s)")
+-                _hdr = _tpl_block.header.serialize()
+-                # Key templates by the nonce-field-free prefix [0:76]: C3
+-                # boards embed the found nonce in the field on submit; WROOM
+-                # boards submit it as served (0). [0:76] matches both.
+-                _tpl_key = _hdr[:76].hex()
+-                _tpls = getattr(self.chain, '_p1_templates', None)
+-                if _tpls is None:
+-                    _tpls = self.chain._p1_templates = {}
+-                _tpls[_tpl_key] = {
+-                    'block': _tpl_block,
+-                    'served_at': time.time(),
+-                    'served_height': len(self.chain.blocks),
+-                    'address': miner_addr or '',
+-                }
+-                if len(_tpls) > 12000:
+-                    # Retention must outlast the boards' find windows (~5.25
+-                    # min/board at difficulty 13) — the polls arrive at 5-10/s,
+-                    # so 12000 entries ≈ 20-40 min of history.
+-                    for _k in list(_tpls)[:3000]:
+-                        _tpls.pop(_k, None)
+-                _job_id = "tpl_" + _tpl_key[:24]
+-
+-                # Feed the stage-1 verify lane so share stats stay meaningful
+-                _sj = getattr(self.chain, '_served_jobs', None)
+-                if _sj is None:
+-                    _sj = self.chain._served_jobs = {}
+-                _sj[_job_id] = {
+-                    'header_bytes': _hdr,
+-                    'target_bits': self.chain.current_difficulty,
+-                    'served_at': time.time(),
+-                    'served_height': len(self.chain.blocks),
+-                }
+-                if len(_sj) > 12000:
+-                    for _k in list(_sj)[:3000]:
+-                        _sj.pop(_k, None)
++                # 2026-12-13 cadence fix: the build span runs under
++                # _tpl_build_lock so a poll can never observe a half-adopted
++                # tip (previously a poll landing inside an adoption could
++                # serve a template on the pre-adopt tip — stranded work).
++                # The response WRITE stays outside the lock: TCP backpressure
++                # from a stalled board must never block adoptions.
++                with self.chain._tpl_build_lock:
++                    _mid = (miner_addr.encode()[:6] if miner_addr
++                            else bytes([0xAA, 0xBB, 0xCC, 0x01, 0x00, 0x06]))
++                    _tpl_block = self.chain.consensus.build_block_template(
++                        _mid, miner_addr=miner_addr or None)
++                    # Difficulty single-source-of-truth: the served target_bits
++                    # and the header's embedded field must BOTH be the chain's
++                    # current difficulty — build_block_template embeds
++                    # get_expected_difficulty(height), whose gap-history
++                    # computation diverges during stalls (11 vs 13).
++                    _tpl_block.header.difficulty_target = self.chain.current_difficulty
++                    print(f"🔧 P1 tpl: chain.current_difficulty={self.chain.current_difficulty} header.difficulty={_tpl_block.header.difficulty_target} consensus.current_difficulty={self.chain.consensus.current_difficulty}")
++                    # Attach pending messages as zero-fee data-carrier txs (same
++                    # rule as mine_block). P1 adopt reconstructs the adopted block
++                    # from this cached template, so carriers must be merkle-bound
++                    # HERE — mine_block's attach path only fires when the seed's
++                    # own simulator wins a block, which the fleet never lets
++                    # happen (2026-12-12: messages queued since the adopt flip
++                    # never confirmed).
++                    _pending = getattr(self.chain, '_pending_msgs', [])
++                    if _pending:
++                        _carriers = []
++                        for entry in list(_pending):
++                            if (len(_tpl_block.transactions)
++                                    + len(_carriers) + 1 >= MAX_BLOCK_TXS):
++                                break
++                            _ctx = _msg_entry_to_tx(entry)
++                            if any(t.txid == _ctx.txid for t in _carriers):
++                                continue
++                            _carriers.append(_ctx)
++                        if _carriers:
++                            _tpl_block.transactions = (list(_tpl_block.transactions)
++                                                       + _carriers)
++                            _tpl_block.build_header()
++                            print(f"📨 tpl: attached {len(_carriers)} message "
++                                  f"carrier(s)")
++                    _hdr = _tpl_block.header.serialize()
++                    # Key templates by the nonce-field-free prefix [0:76]: C3
++                    # boards embed the found nonce in the field on submit; WROOM
++                    # boards submit it as served (0). [0:76] matches both.
++                    _tpl_key = _hdr[:76].hex()
++                    _tpls = getattr(self.chain, '_p1_templates', None)
++                    if _tpls is None:
++                        _tpls = self.chain._p1_templates = {}
++                    _tpls[_tpl_key] = {
++                        'block': _tpl_block,
++                        # 2026-12-13: keep the raw served bytes — the adopt
++                        # path matches submissions by byte-slice compare
++                        # (prev_hash + merkle) WITHOUT re-serializing every
++                        # cached template per submit (the old linear scan
++                        # serialized ~10k templates per submit).
++                        'hdr_bytes': _hdr,
++                        'served_at': time.time(),
++                        'served_height': len(self.chain.blocks),
++                        'address': miner_addr or '',
++                    }
++                    if len(_tpls) > 12000:
++                        # Retention must outlast the boards' find windows
++                        # (~5-10 min/board; a full find window at difficulty
++                        # 13 ≈ 315s) — 1h age cutoff + the count backstop.
++                        _cut = time.time() - 3600
++                        _old = [_k for _k, _t in _tpls.items()
++                                if _t.get('served_at', 0) < _cut]
++                        for _k in _old[:3000]:
++                            _tpls.pop(_k, None)
++                        if len(_tpls) > 12000:
++                            for _k in list(_tpls)[:3000]:
++                                _tpls.pop(_k, None)
++                    _job_id = "tpl_" + _tpl_key[:24]
++
++                    # Feed the stage-1 verify lane so share stats stay meaningful
++                    _sj = getattr(self.chain, '_served_jobs', None)
++                    if _sj is None:
++                        _sj = self.chain._served_jobs = {}
++                    _sj[_job_id] = {
++                        'header_bytes': _hdr,
++                        'target_bits': self.chain.current_difficulty,
++                        'served_at': time.time(),
++                        'served_height': len(self.chain.blocks),
++                    }
++                    if len(_sj) > 12000:
++                        _cut = time.time() - 3600
++                        _old = [_k for _k, _t in _sj.items()
++                                if _t.get('served_at', 0) < _cut]
++                        for _k in _old[:3000]:
++                            _sj.pop(_k, None)
++                        if len(_sj) > 12000:
++                            for _k in list(_sj)[:3000]:
++                                _sj.pop(_k, None)
++
++                    # Capture every response field INSIDE the lock so the
++                    # emitted values all describe the same tip.
++                    _resp = {
++                        "job_id": _job_id,
++                        "height": len(self.chain.blocks),
++                        "header": _hdr.hex(),
++                        "target_bits": self.chain.current_difficulty,
++                        "reward_qz": get_miner_reward(len(self.chain.blocks)) / 1e8,
++                        "prev_hash": _tpl_block.header.prev_block_hash.hex()[:16],
++                        # 2026-12-13 v090 groundwork: tip metadata so future
++                        # firmware can discard stale work instantly on a tip
++                        # change (today's boards ignore unknown JSON keys).
++                        "tip_height": len(self.chain.blocks) - 1,
++                        "served_at": int(time.time()),
++                        "tip_age_s": round(
++                            time.time() - self.chain.blocks[-1].header.timestamp, 1),
++                    }
+ 
+-                self.json_response({
+-                    "job_id": _job_id,
+-                    "height": len(self.chain.blocks),
+-                    "header": _hdr.hex(),
+-                    "target_bits": self.chain.current_difficulty,
+-                    "reward_qz": get_miner_reward(len(self.chain.blocks)) / 1e8,
+-                    "prev_hash": _tpl_block.header.prev_block_hash.hex()[:16],
+-                })
++                self.json_response(_resp)
+                 return
+ 
+             header = BlockHeader(
+@@ -2236,164 +2280,235 @@
+                 # commit, merkle, tx rules: the full validate_block gauntlet.
+                 header_bytes = bytes.fromhex(header_hex) if header_hex else b''
+                 _tpls = getattr(self.chain, '_p1_templates', None) or {}
+-                # Match the submission to a served template BY CONTENT:
+-                # prev_hash + merkle + requesting address. The C3 boards
+-                # drift the header timestamp and embed the nonce in-field
+-                # during scanning — those fields can't participate in the
+-                # match; prev+merkle+address identify the template uniquely.
++                # 2026-12-13 adoption-integrity fix — the whole match →
++                # accept → mirror span runs under _tpl_build_lock:
++                #   * concurrent submits (finder + ~7 mesh relays of the
++                #     same find) previously raced dict iteration and chain
++                #     state; ~54 finds/day died inside
++                #     "RuntimeError: dictionary changed size during
++                #     iteration" (500 to the board, find lost),
++                #   * a poll landing inside the old unguarded adopt span
++                #     could serve a template built from a half-adopted tip.
++                # The HTTP response WRITES stay OUTSIDE the lock.
+                 _tpl = None
+-                if len(header_bytes) == 80:
+-                    _ph = header_bytes[4:36]
+-                    _mk = header_bytes[36:68]
+-                    for _t in _tpls.values():
+-                        _tb = _t['block'].header.serialize()
+-                        if (_tb[4:36] == _ph and _tb[36:68] == _mk
+-                                and _t.get('address') == (miner_addr or '')):
+-                            _tpl = _t
+-                            break
+-                try:
+-                    _n = int(nonce) & 0xFFFFFFFF
+-                except Exception:
+-                    _n = None
++                _relay_tpl = None
+                 _reject = None
+-                if len(header_bytes) != 80:
+-                    _reject = 'missing/short header'
+-                elif _tpl is None:
+-                    _reject = 'unknown template (stale or unserved)'
+-                elif _n is None:
+-                    _reject = 'bad nonce'
++                _n = None
++                _is_valid = None
++                _reject_reason = None
++                _success = None
++                with self.chain._tpl_build_lock:
++                    # Match the submission to a served template BY CONTENT:
++                    # prev_hash + merkle (+ requesting address preferred).
++                    # The C3 boards drift the header timestamp and embed the
++                    # nonce in-field during scanning — those fields can't
++                    # participate in the match; prev+merkle identify the
++                    # template uniquely (per-board coinbase ⇒ per-board
++                    # merkle). Iteration runs over a list() SNAPSHOT: the
++                    # work handler inserts templates concurrently and dict
++                    # mutation during iteration is what crashed before.
++                    # Byte-slice compare on the stored hdr_bytes replaces
++                    # the per-entry header.serialize() (~10k serializes per
++                    # submit before this fix).
++                    if len(header_bytes) == 80:
++                        _ph = header_bytes[4:36]
++                        _mk = header_bytes[36:68]
++                        for _t in list(_tpls.values()):
++                            _hb = _t.get('hdr_bytes')
++                            if _hb is None:
++                                try:
++                                    _hb = _t['block'].header.serialize()
++                                except Exception:
++                                    continue
++                            if _hb[4:36] == _ph and _hb[36:68] == _mk:
++                                if _t.get('address') == (miner_addr or ''):
++                                    _tpl = _t
++                                    break
++                                if _relay_tpl is None:
++                                    _relay_tpl = _t
++                    # 2026-12-13 relay acceptance: mesh peers relay every
++                    # find (~7.5 submissions/find observed) with their OWN
++                    # wallet as the submitter — the old address-strict match
++                    # pre-rejected all of them (~10.5k/day), including the
++                    # ones that arrive when the finder's own submit crashed.
++                    # A matched relay still carries the finder's coinbase in
++                    # its merkle, so the block pays the FINDER; the full
++                    # validate_block gauntlet below is unchanged (replay of
++                    # an already-adopted block loses the fork check).
++                    if _tpl is None:
++                        _tpl = _relay_tpl
++                    try:
++                        _n = int(nonce) & 0xFFFFFFFF
++                    except Exception:
++                        _n = None
++                    if len(header_bytes) != 80:
++                        _reject = 'missing/short header'
++                    elif _tpl is None:
++                        _reject = 'unknown template (stale or unserved)'
++                    elif _n is None:
++                        _reject = 'bad nonce'
++                    if _reject:
++                        _vs = getattr(self.chain, '_verify_stats', None)
++                        if _vs is not None:
++                            _vs['rejected'] = _vs.get('rejected', 0) + 1
++                        print(f"❌ P1 adopt pre-reject: {_reject} | addr {(miner_addr or '-')[:12]} | hdr {header_hex[:40] if header_hex else '-'}...")
++                    else:
++                        if _tpl.get('address') not in ('', (miner_addr or '')):
++                            _vs = getattr(self.chain, '_verify_stats', None)
++                            if _vs is not None:
++                                _vs['relay_submits'] = _vs.get('relay_submits', 0) + 1
++                        from quartz.blockchain import BlockHeader as _BH
++                        # Reconstruct the block from the board's SUBMITTED
++                        # header — it IS the board's as-mined buffer (C3
++                        # boards carry their own timestamp + embedded nonce;
++                        # WROOM boards the served form). The txs come from
++                        # the cached template: the merkle the board hashed
++                        # commits exactly these txs.
++                        _hdr_obj = _BH.deserialize(header_bytes)
++                        _hdr_obj.nonce = _n & 0xFFFFFFFF
++                        # 2026-12-13: work on a COPY — the old code mutated
++                        # the cached template's block in place, which was
++                        # safe only while every template matched at most one
++                        # submit (the finder's). With relay acceptance, the
++                        # finder + relays match the SAME entry concurrently.
++                        import copy as _copy
++                        try:
++                            _block = _copy.deepcopy(_tpl['block'])
++                        except Exception:
++                            _block = _tpl['block']  # legacy shared form
++                        _block.header = _hdr_obj
++                        # PoW must verify over the board's EXACT as-mined input:
++                        # the submitted bytes VERBATIM + the submitted nonce
++                        # appended (same reconstruction as the stage-1 verify lane).
++                        # Re-serializing embeds the nonce into the header's nonce
++                        # field — boards whose mining buffer leaves that field at 0
++                        # (classic builds append the nonce without embedding it)
++                        # hashed a different 88-byte input, so the re-serialized
++                        # form never reproduced their proof (the 13:30-15:10
++                        # adoption freeze).
++                        _block._p1_raw_header = header_bytes
++                        _block._p1_nonce = int(nonce)
++                        _bits_before = self.chain.consensus.current_difficulty
++                        _is_valid, _reject_reason = self.chain.consensus.accept_block(_block)
++                        if not _is_valid:
++                            print(f"❌ P1 adoption rejected: {_reject_reason}")
++                            _vs = getattr(self.chain, '_verify_stats', None)
++                            if _vs is not None:
++                                _vs['adoption_rejected'] = _vs.get('adoption_rejected', 0) + 1
++                            # v2026-12-12: port the poison-tx eviction from the legacy
++                            # mine_block path — a template tx that fails consensus at
++                            # adopt time must LEAVE the mempool, or every rebuilt
++                            # template re-serves it and every submit rejects (stall).
++                            # Only tx-index reasons trigger it; PoW/difficulty/
++                            # linkage/coinbase rejects keep the mempool untouched.
++                            try:
++                                import re as _re
++                                _m = _re.match(r"tx (\d+)", str(_reject_reason))
++                                if _m:
++                                    _idx = int(_m.group(1))
++                                    _btxs = getattr(_block, 'transactions', None) or []
++                                    if 0 < _idx < len(_btxs):
++                                        _bad = _btxs[_idx]
++                                        _bad_out = {(ph, i2) for ph, i2, _s, _p in _bad.inputs}
++                                        _evicted = []
++                                        for entry in self.chain.consensus.mempool.list_txs():
++                                            if entry.tx.txid == _bad.txid or (entry.spends & _bad_out):
++                                                _evicted.append(entry.tx.txid)
++                                        for t_txid in _evicted:
++                                            self.chain.consensus.mempool.remove(t_txid)
++                                        _evict_set = set(_evicted)
++                                        self.chain.mempool = [t for t in self.chain.mempool
++                                                              if getattr(t, 'txid', None) not in _evict_set]
++                                        self.chain.save()
++                                        print(f"🧹 Evicted {len(_evicted)} poison tx(s) from mempool — next template skips them")
++                            except Exception as _ev_err:
++                                print(f"🧹 Poison-tx eviction failed: {_ev_err}")
++                        else:
++                            # Mirror consensus state into the legacy chain view + persist
++                            self.chain.blocks = self.chain.consensus.blocks
++                            self.chain.balances = self.chain.consensus.balances
++                            self.chain.current_difficulty = self.chain.consensus.current_difficulty
++                            _confirmed = {t.txid for t in _block.transactions}
++                            self.chain.mempool = [t for t in self.chain.mempool
++                                                  if t.txid not in _confirmed]
++                            # Drain the pending-message queue for carriers confirmed in
++                            # this block (same drain mine_block does — without it the
++                            # carriers would re-attach to every subsequent template).
++                            _pending = getattr(self.chain, '_pending_msgs', None)
++                            if _pending:
++                                try:
++                                    with self.chain._save_lock:
++                                        _before = len(_pending)
++                                        self.chain._pending_msgs = [
++                                            m for m in _pending
++                                            if _msg_entry_to_tx(m).txid not in _confirmed
++                                        ]
++                                        if _before != len(self.chain._pending_msgs):
++                                            self.chain.save_pending_msgs()
++                                            print(f"📨 Messages confirmed: "
++                                                  f"{_before - len(self.chain._pending_msgs)} "
++                                                  f"(pending: {len(self.chain._pending_msgs)})")
++                                except Exception as _drain_err:
++                                    print(f"📨 carrier drain error: {_drain_err}")
++                            self.chain.save()
++                            # Observability (Review 02 rollout step 1+2): log the real
++                            # controller decision (bits delta across accept) + the SHADOW
++                            # work-rate decision (§03B) side by side. Shadow never
++                            # touches consensus.
++                            _new_h = len(self.chain.blocks) - 1
++                            try:
++                                _bits_after = self.chain.consensus.current_difficulty
++                                if _bits_before != _bits_after:
++                                    _log_adj({'source': 'retarget', 'height': _new_h,
++                                              'old_bits': _bits_before,
++                                              'new_bits': _bits_after})
++                                _sh = _shadow_work_rate(self.chain)
++                                if _sh is not None:
++                                    _sh.update({'source': 'shadow', 'height': _new_h,
++                                                'real_bits': _bits_after})
++                                    _log_adj(_sh)
++                            except Exception:
++                                pass
++                            # blocks_found counts ADOPTED wins only (2026-12-12): the
++                            # counter used to increment per submit, so the graph's
++                            # "blocks" label showed share counts, not real wins.
++                            # 2026-12-13: with relay acceptance, credit the win to
++                            # the address the matched template PAYS (the finder),
++                            # not the relaying board. NOTE: the concurrent
++                            # coinbase_wins change (also 2026-12-13) additionally
++                            # scans adopted blocks' coinbases, so relay-adopted
++                            # wins are chain-truth-attributed automatically there.
++                            try:
++                                _credit_addr = _tpl.get('address') or (miner_addr or '')
++                                _credit_key = (_credit_addr.encode()[:6].hex()
++                                               if _credit_addr else key)
++                                _st = self.chain.miner_stats.setdefault(_credit_key, {
++                                    'address': _credit_addr or (miner_addr or ''),
++                                    'hashrate': 0,
++                                    'blocks_found': 0, 'last_submit': time.time(),
++                                    'first_seen': time.time()})
++                                _st['blocks_found'] = _st.get('blocks_found', 0) + 1
++                            except Exception:
++                                pass
++                            # Response captured INSIDE the lock — the values
++                            # must describe the post-adopt tip even if another
++                            # submit advances the chain before we write.
++                            _success = {
++                                "status": "adopted",
++                                "job_id": job_id,
++                                "block_height": _new_h,
++                                "reward": get_miner_reward(_new_h) / 1e8,
++                            }
++                # Responses outside the lock: network writes must never
++                # hold _tpl_build_lock (a stalled TCP peer would stall
++                # every poll and adoption behind it).
+                 if _reject:
+-                    _vs = getattr(self.chain, '_verify_stats', None)
+-                    if _vs is not None:
+-                        _vs['rejected'] = _vs.get('rejected', 0) + 1
+-                    print(f"❌ P1 adopt pre-reject: {_reject} | addr {(miner_addr or '-')[:12]} | hdr {header_hex[:40] if header_hex else '-'}...")
+                     self.json_error(400, f'rejected: {_reject}')
+                     return
+-
+-                from quartz.blockchain import BlockHeader as _BH
+-                # Reconstruct the block from the board's SUBMITTED header —
+-                # it IS the board's as-mined buffer (C3 boards carry their
+-                # own timestamp + embedded nonce; WROOM boards the served
+-                # form). The txs come from the cached template: the merkle
+-                # the board hashed commits exactly these txs.
+-                _hdr_obj = _BH.deserialize(header_bytes)
+-                _hdr_obj.nonce = _n & 0xFFFFFFFF
+-                _block = _tpl['block']
+-                _block.header = _hdr_obj
+-                # PoW must verify over the board's EXACT as-mined input:
+-                # the submitted bytes VERBATIM + the submitted nonce
+-                # appended (same reconstruction as the stage-1 verify lane).
+-                # Re-serializing embeds the nonce into the header's nonce
+-                # field — boards whose mining buffer leaves that field at 0
+-                # (classic builds append the nonce without embedding it)
+-                # hashed a different 88-byte input, so the re-serialized
+-                # form never reproduced their proof (the 13:30-15:10
+-                # adoption freeze).
+-                _block._p1_raw_header = header_bytes
+-                _block._p1_nonce = int(nonce)
+-                _bits_before = self.chain.consensus.current_difficulty
+-                is_valid, reason = self.chain.consensus.accept_block(_block)
+-                if not is_valid:
+-                    print(f"❌ P1 adoption rejected: {reason}")
+-                    _vs = getattr(self.chain, '_verify_stats', None)
+-                    if _vs is not None:
+-                        _vs['adoption_rejected'] = _vs.get('adoption_rejected', 0) + 1
+-                    # v2026-12-12: port the poison-tx eviction from the legacy
+-                    # mine_block path — a template tx that fails consensus at
+-                    # adopt time must LEAVE the mempool, or every rebuilt
+-                    # template re-serves it and every submit rejects (stall).
+-                    # Only tx-index reasons trigger it; PoW/difficulty/
+-                    # linkage/coinbase rejects keep the mempool untouched.
+-                    try:
+-                        import re as _re
+-                        _m = _re.match(r"tx (\d+)", str(reason))
+-                        if _m:
+-                            _idx = int(_m.group(1))
+-                            _btxs = getattr(_block, 'transactions', None) or []
+-                            if 0 < _idx < len(_btxs):
+-                                _bad = _btxs[_idx]
+-                                _bad_out = {(ph, i2) for ph, i2, _s, _p in _bad.inputs}
+-                                _evicted = []
+-                                for entry in self.chain.consensus.mempool.list_txs():
+-                                    if entry.tx.txid == _bad.txid or (entry.spends & _bad_out):
+-                                        _evicted.append(entry.tx.txid)
+-                                for t_txid in _evicted:
+-                                    self.chain.consensus.mempool.remove(t_txid)
+-                                _evict_set = set(_evicted)
+-                                self.chain.mempool = [t for t in self.chain.mempool
+-                                                      if getattr(t, 'txid', None) not in _evict_set]
+-                                self.chain.save()
+-                                print(f"🧹 Evicted {len(_evicted)} poison tx(s) from mempool — next template skips them")
+-                    except Exception as _ev_err:
+-                        print(f"🧹 Poison-tx eviction failed: {_ev_err}")
+-                    self.json_error(400, f'rejected: {reason}')
++                if _is_valid is False:
++                    self.json_error(400, f'rejected: {_reject_reason}')
+                     return
+-
+-                # Mirror consensus state into the legacy chain view + persist
+-                self.chain.blocks = self.chain.consensus.blocks
+-                self.chain.balances = self.chain.consensus.balances
+-                self.chain.current_difficulty = self.chain.consensus.current_difficulty
+-                _confirmed = {t.txid for t in _block.transactions}
+-                self.chain.mempool = [t for t in self.chain.mempool
+-                                      if t.txid not in _confirmed]
+-                # Drain the pending-message queue for carriers confirmed in
+-                # this block (same drain mine_block does — without it the
+-                # carriers would re-attach to every subsequent template).
+-                _pending = getattr(self.chain, '_pending_msgs', None)
+-                if _pending:
+-                    try:
+-                        with self.chain._save_lock:
+-                            _before = len(_pending)
+-                            self.chain._pending_msgs = [
+-                                m for m in _pending
+-                                if _msg_entry_to_tx(m).txid not in _confirmed
+-                            ]
+-                            if _before != len(self.chain._pending_msgs):
+-                                self.chain.save_pending_msgs()
+-                                print(f"📨 Messages confirmed: "
+-                                      f"{_before - len(self.chain._pending_msgs)} "
+-                                      f"(pending: {len(self.chain._pending_msgs)})")
+-                    except Exception as _drain_err:
+-                        print(f"📨 carrier drain error: {_drain_err}")
+-                self.chain.save()
+-                # Observability (Review 02 rollout step 1+2): log the real
+-                # controller decision (bits delta across accept) + the SHADOW
+-                # work-rate decision (§03B) side by side. Shadow never
+-                # touches consensus.
+-                try:
+-                    _bits_after = self.chain.consensus.current_difficulty
+-                    _new_h = len(self.chain.blocks) - 1
+-                    if _bits_before != _bits_after:
+-                        _log_adj({'source': 'retarget', 'height': _new_h,
+-                                  'old_bits': _bits_before,
+-                                  'new_bits': _bits_after})
+-                    _sh = _shadow_work_rate(self.chain)
+-                    if _sh is not None:
+-                        _sh.update({'source': 'shadow', 'height': _new_h,
+-                                    'real_bits': _bits_after})
+-                        _log_adj(_sh)
+-                except Exception:
+-                    pass
+-
+-                # blocks_found counts ADOPTED wins only (2026-12-12): the
+-                # counter used to increment per submit, so the graph's
+-                # "blocks" label showed share counts, not real wins.
+-                try:
+-                    if miner_addr:
+-                        _st = self.chain.miner_stats.setdefault(key, {
+-                            'address': miner_addr, 'hashrate': 0,
+-                            'blocks_found': 0, 'last_submit': time.time(),
+-                            'first_seen': time.time()})
+-                        _st['blocks_found'] = _st.get('blocks_found', 0) + 1
+-                except Exception:
+-                    pass
+-
+-                self.json_response({
+-                    "status": "adopted",
+-                    "job_id": job_id,
+-                    "block_height": len(self.chain.blocks) - 1,
+-                    "reward": get_miner_reward(len(self.chain.blocks) - 1) / 1e8,
+-                })
++                self.json_response(_success)
+                 return
+ 
+             # P1 stage 2 RETIRED (2026-12-11 ~13:1x): the mismatch/stale

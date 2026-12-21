@@ -1,0 +1,139 @@
+<svg viewBox="0 0 1440 960" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Quartz cluster architecture map">
+<style>.title { font-size: 22px; font-weight: 650; fill: #e6edf3; letter-spacing: .5px;}
+.label { font-size: 14px; font-weight: 600; fill: #e6edf3;}
+.small { font-size: 12px; fill: #8b949e;}
+.tiny  { font-size: 10.5px; fill: #8b949e;}
+.zone  { fill: none; stroke: #555f6e; stroke-width: 1.2; stroke-dasharray: 7 5;}
+.edge  { stroke: #444c56; stroke-width: 1.5; fill: none;}
+.mesh  { stroke: #9d4edd; stroke-width: 1.1; fill: none; stroke-dasharray: 4 4; opacity: .55;}
+.box   { fill: #161b22; stroke: #444c56; stroke-width: 1;}</style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#8b949e"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1440" height="960" fill="#0d1117"/>
+
+  <!-- header -->
+  <text x="40" y="48" class="title">QUARTZ — CLUSTER ARCHITECTURE</text>
+  <text x="40" y="74" class="small">as of 2026-12-15 01:15 UTC · height 10,782 · difficulty 13 · fleet 335 H/s · 12 boards · two continents, one chain</text>
+
+  <!-- legend (top-right) -->
+  <circle cx="1032" cy="42" r="8" fill="#00d4aa"/>
+  <text x="1048" y="46" class="tiny">board (teal = mining now)</text>
+  <circle cx="1032" cy="62" r="8" fill="#9d4edd"/>
+  <text x="1048" y="66" class="tiny">gateway (the cluster's internet door)</text>
+  <line x1="1022" y1="84" x2="1044" y2="84" stroke="#9d4edd" stroke-width="1.2" stroke-dasharray="4 4"/>
+  <text x="1048" y="88" class="tiny">radio mesh / roadmap (dashed)</text>
+
+  <!-- connectors first (behind nodes) -->
+  <path d="M 205 505 C 205 340, 460 235, 578 214" class="edge" marker-end="url(#arrow)"/>
+  <path d="M 1100 430 C 1100 320, 940 235, 862 214" class="edge" marker-end="url(#arrow)"/>
+  <text x="252" y="330" class="small">the bridge: work ↓ · finds ↑</text>
+  <text x="990" y="330" class="small">boards seed-direct · work ↓ · finds ↑</text>
+
+  <!-- seed node -->
+  <rect x="580" y="112" width="280" height="104" rx="12" fill="#101820" stroke="#00d4aa" stroke-width="1.5"/>
+  <text x="600" y="142" font-size="15" font-weight="650" fill="#00d4aa">SEED NODE — Hetzner DE</text>
+  <text x="600" y="163" class="small">re-computes every block's CrystalHash — trusts nothing</text>
+  <text x="600" y="181" class="small">holds the chain · serves work · the payment rail</text>
+  <text x="600" y="199" class="small">height 10,782 · difficulty 13 · supply 452.9k QZ</text>
+
+  <!-- ================= US CLUSTER ================= -->
+  <rect x="60" y="430" width="560" height="290" rx="14" class="zone"/>
+  <text x="80" y="464" class="label">US CLUSTER — Norman</text>
+  <text x="80" y="486" class="small">3 boards · WiFi seed-direct tonight · ESP-NOW mesh = overlay (relaying, discovery)</text>
+
+  <rect x="90" y="506" width="232" height="76" rx="10" fill="#1a1425" stroke="#9d4edd" stroke-width="1.2"/>
+  <text x="106" y="534" font-size="13" font-weight="600" fill="#c9a6ee">Pi gateway</text>
+  <text x="106" y="554" class="tiny">role=gateway · beacons every 2 min · synced</text>
+  <text x="106" y="572" class="tiny">the bridge: one internet door per cluster</text>
+
+  <circle cx="420" cy="545" r="17" fill="#00d4aa"/>
+  <text x="420" y="582" text-anchor="middle" class="tiny">QwTZCY… · 44 H/s</text>
+  <text x="420" y="598" text-anchor="middle" class="tiny">141 blocks · 7.2k QZ</text>
+  <circle cx="510" cy="622" r="13" fill="#0f766e"/>
+  <text x="510" y="650" text-anchor="middle" class="tiny">+2 boards</text>
+  <circle cx="330" cy="628" r="12" fill="#0f766e"/>
+  <text x="330" y="656" text-anchor="middle" class="tiny">+1 dormant</text>
+
+  <line x1="206" y1="544" x2="403" y2="545" class="mesh"/>
+  <line x1="210" y1="560" x2="320" y2="622" class="mesh"/>
+  <line x1="408" y1="558" x2="498" y2="616" class="mesh"/>
+
+  <text x="80" y="706" class="tiny">gateway can censor but can't steal — the coinbase pays the finder's address</text>
+
+  <!-- ================= OCEAN ================= -->
+  <text x="720" y="596" text-anchor="middle" font-size="15" fill="#4a5a7a">╲ ╲ ╲&#160;&#160;the ocean&#160;&#160;╱ ╱ ╱</text>
+  <text x="720" y="620" text-anchor="middle" class="small">crossed by mathematics — every block re-verified</text>
+  <text x="720" y="638" text-anchor="middle" class="tiny">no trust bridge exists or is needed</text>
+
+  <!-- ================= CZ CLUSTER ================= -->
+  <rect x="820" y="430" width="560" height="290" rx="14" class="zone"/>
+  <text x="840" y="464" class="label">CZ CLUSTER — Jaroslav</text>
+  <text x="840" y="486" class="small">8 boards · seed-direct through the router — no gateway needed</text>
+
+  <circle cx="910" cy="545" r="14" fill="#00d4aa"/>
+  <text x="910" y="577" text-anchor="middle" class="tiny">R7o6f · 52.2k QZ</text>
+  <circle cx="1030" cy="545" r="14" fill="#00d4aa"/>
+  <text x="1030" y="577" text-anchor="middle" class="tiny">QncKcu · 50.6k QZ</text>
+  <circle cx="1150" cy="545" r="14" fill="#00d4aa"/>
+  <text x="1150" y="577" text-anchor="middle" class="tiny">R9Dhe · 49.6k QZ</text>
+  <circle cx="1270" cy="545" r="14" fill="#00d4aa"/>
+  <text x="1270" y="577" text-anchor="middle" class="tiny">R4L8b</text>
+  <circle cx="910" cy="620" r="14" fill="#0f766e"/>
+  <text x="910" y="652" text-anchor="middle" class="tiny">QvDJ7</text>
+  <circle cx="1030" cy="620" r="14" fill="#0f766e"/>
+  <text x="1030" y="652" text-anchor="middle" class="tiny">QoskY</text>
+  <circle cx="1150" cy="620" r="14" fill="#0f766e"/>
+  <text x="1150" y="652" text-anchor="middle" class="tiny">R84Ns</text>
+  <circle cx="1270" cy="620" r="14" fill="#0f766e"/>
+  <text x="1270" y="652" text-anchor="middle" class="tiny">R8kfau</text>
+
+  <line x1="924" y1="548" x2="1016" y2="548" class="mesh"/>
+  <line x1="1044" y1="548" x2="1136" y2="548" class="mesh"/>
+  <line x1="1164" y1="548" x2="1256" y2="548" class="mesh"/>
+  <line x1="920" y1="558" x2="920" y2="606" class="mesh"/>
+
+  <text x="840" y="700" class="tiny">7,841 blocks mined · ~330k QZ earned to date · 42 QZ per adopted block</text>
+  <text x="840" y="706" class="tiny" opacity="0"> </text>
+
+  <!-- ================= THREE LAYERS ================= -->
+  <rect x="60" y="745" width="420" height="88" rx="10" class="box"/>
+  <rect x="60" y="745" width="420" height="4" fill="#9d4edd"/>
+  <text x="80" y="777" font-size="13" font-weight="650" fill="#c9a6ee">CLUSTER LAYER</text>
+  <text x="80" y="798" class="small">ESP-NOW radio · local · zero trust needed</text>
+  <text x="80" y="816" class="small">(your own hardware — the operator's boards)</text>
+
+  <rect x="510" y="745" width="420" height="88" rx="10" class="box"/>
+  <rect x="510" y="745" width="420" height="4" fill="#00d4aa"/>
+  <text x="530" y="777" font-size="13" font-weight="650" fill="#00d4aa">CHAIN LAYER</text>
+  <text x="530" y="798" class="small">global · PoW self-verifying · the seed trusts nothing</text>
+  <text x="530" y="816" class="small">the only thing crossing the ocean is checkable work</text>
+
+  <rect x="960" y="745" width="420" height="88" rx="10" class="box"/>
+  <rect x="960" y="745" width="420" height="4" fill="#f59e0b"/>
+  <text x="980" y="777" font-size="13" font-weight="650" fill="#f59e0b">ECONOMY LAYER</text>
+  <text x="980" y="798" class="small">throttle: 30 landed blocks/h per identity (shipped tonight)</text>
+  <text x="980" y="816" class="small">bonds queued · attempts ≠ landed blocks — tonight's incident</text>
+
+  <!-- ================= EVOLUTION ================= -->
+  <rect x="60" y="862" width="380" height="56" rx="10" class="box"/>
+  <text x="80" y="887" font-size="13" font-weight="600">NOW — seed hub</text>
+  <text x="80" y="906" class="tiny">all clusters rendezvous at the seed</text>
+
+  <line x1="445" y1="890" x2="505" y2="890" class="edge" marker-end="url(#arrow)"/>
+
+  <rect x="510" y="862" width="380" height="56" rx="10" fill="none" stroke="#444c56" stroke-dasharray="6 5"/>
+  <text x="530" y="887" font-size="13" font-weight="600">NEXT — gateway gossip</text>
+  <text x="530" y="906" class="tiny">gateways sync blocks peer-to-peer (peer-sync exists)</text>
+
+  <line x1="895" y1="890" x2="955" y2="890" class="edge" marker-end="url(#arrow)"/>
+
+  <rect x="960" y="862" width="380" height="56" rx="10" fill="none" stroke="#444c56" stroke-dasharray="6 5"/>
+  <text x="980" y="887" font-size="13" font-weight="600">EVENTUALLY — full mesh</text>
+  <text x="980" y="906" class="tiny">the seed becomes just another node</text>
+
+  <text x="40" y="946" class="tiny">solid = live tonight · dashed = radio mesh &amp; roadmap · the live graph: quartzchain.net/network.html (fixed tonight — refresh)</text>
+</svg>

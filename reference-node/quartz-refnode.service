@@ -1,0 +1,24 @@
+[Unit]
+Description=Quartz reference node (gateway: standby + relay, port 21101)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nmoore
+WorkingDirectory=/home/nmoore/.openclaw/workspace/quartz/reference-node
+Environment=QUARTZ_NO_MINER=1
+Environment=QUARTZ_STORAGE=sqlite
+# Sync from the seed on this box (snapshot bootstrap, then incremental)
+Environment=QUARTZ_PEERS=http://127.0.0.1:21100
+# Gateway mode: relay submits upstream, build locally only on failover
+Environment=QUARTZ_RELAY_URL=http://127.0.0.1:21100
+ExecStart=/usr/bin/python3 -c "import testnet; testnet.QUARTZ_PORT = 21101; testnet.main()"
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

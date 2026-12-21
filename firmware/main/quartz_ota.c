@@ -243,6 +243,8 @@ static int ota_connect(const char *path) {
         "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n",
         path, host);
     if (req_len <= 0 || send(sock, req, req_len, 0) != req_len) {
+        ESP_LOGW(TAG, "send to %s:%d failed errno=%d (%s)", host, port,
+                 errno, strerror(errno));
         close(sock);
         return -1;
     }
@@ -665,9 +667,22 @@ static void quartz_ota_task(void *pvParameters) {
      * must retry on its own clock, not the miner's. */
     uint32_t last_checked_polls = s_work_polls;
     TickType_t last_check_tick = xTaskGetTickCount();
+    uint32_t cycles = 0;
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(5000));
+        cycles++;
         ota_try_confirm();
+        /* v18 heartbeat: every 12th cycle (~60s) prove the task is alive.
+         * The 2026-12-21 mystery was total silence after the first failure
+         * — with this line, a dead task is distinguishable from a looping
+         * one at a glance. */
+        if (cycles % 12 == 0) {
+            ESP_LOGI(TAG, "ota task alive (cycle %u, wifi=%d polls=%u hwm=%u)",
+                     (unsigned)cycles,
+                     quartz_wifi_is_connected() ? 1 : 0,
+                     (unsigned)s_work_polls,
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL));
+        }
         if (s_force_check) {
             s_force_check = false;
             last_checked_polls = s_work_polls;
@@ -686,6 +701,10 @@ static void quartz_ota_task(void *pvParameters) {
             last_checked_polls = polls;
             if (quartz_wifi_is_connected()) {
                 ota_check();
+            } else {
+                /* v18: name the skip — a desynced wifi state would
+                 * previously skip silently (the 560s-silence suspect). */
+                ESP_LOGW(TAG, "ota re-check skipped: wifi not connected");
             }
         }
     }

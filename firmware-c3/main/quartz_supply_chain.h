@@ -164,6 +164,16 @@ bool quartz_efuse_is_provisioned(void);
 qz_err_t quartz_efuse_provision(uint8_t key_out[32]);
 
 /**
+ * Read the provisioned eFuse mining key (software path).
+ * v089.26: parity port from classic v089.21 — powers the serial `devkey`
+ * command for keyed-gate registration.
+ *
+ * @param key_out  Output: the 32-byte key
+ * @return QZ_OK on success, QZ_ERR_INVALID if not provisioned / read failed
+ */
+qz_err_t quartz_efuse_get_key(uint8_t key_out[32]);
+
+/**
  * Create a birth certificate after eFuse provisioning.
  *
  * Steps:
