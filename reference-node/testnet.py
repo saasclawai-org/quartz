@@ -4542,7 +4542,15 @@ def main():
     # Threading: a 31 MB snapshot transfer must never block a mining
     # submit (or any other request). Each connection gets its own thread;
     # the hot-swap sync already assumes concurrent handler threads.
-    server = ThreadingHTTPServer(('0.0.0.0', QUARTZ_PORT), QuartzAPIHandler)
+    # QIP-0001-era load (P2P sync + work polls + OTA GETs concurrently)
+    # overflows ThreadingHTTPServer's default listen backlog of 5: the
+    # accept queue drops SYNs under burst, which ESP32 clients observe as
+    # errno=113 ECONNABORTED / status=0 on OTA connects even when the
+    # node is otherwise reachable. Deepen the accept queue.
+    class QuartzHTTPServer(ThreadingHTTPServer):
+        request_queue_size = 128
+
+    server = QuartzHTTPServer(('0.0.0.0', QUARTZ_PORT), QuartzAPIHandler)
     server.daemon_threads = True
 
     # Flush pending chain state on TERM/INT so restarts never lose the
