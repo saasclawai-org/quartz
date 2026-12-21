@@ -55,6 +55,7 @@ static const char *TAG = "QZ.OTA";
 #define OTA_MANIFEST_PATH   "/api/v1/ota/manifest"
 #define OTA_BIN_PATH_PREFIX "/api/v1/ota/bins/"
 #define OTA_POLLS_BETWEEN_CHECKS   20   /* work polls (~28s each) */
+#define OTA_RECHECK_INTERVAL_S     30   /* v15: time-based floor on re-checks */
 #define OTA_BOOT_CHECK_TIMEOUT_S   120  /* wait this long for WiFi on boot */
 #define OTA_CONFIRM_POLLS          5    /* consecutive work polls to confirm */
 #define OTA_MANIFEST_MAX           2048
@@ -617,10 +618,13 @@ static void quartz_ota_task(void *pvParameters) {
         ota_check();
     }
 
-    /* Then: every 20th successful work poll (~28s each → ~9-10 min).
-     * On failures we simply wait for the next multiple — a node that
-     * can't serve work can't serve firmware either. */
+    /* Then: re-check on a time floor (~30s, v15) OR every 20th
+     * successful work poll. v089.26 finding: work polls can be slow
+     * or dead for minutes early-boot, and the poll-count multiple
+     * then delays the next check indefinitely — a failed boot check
+     * must retry on its own clock, not the miner's. */
     uint32_t last_checked_polls = s_work_polls;
+    TickType_t last_check_tick = xTaskGetTickCount();
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(5000));
         ota_try_confirm();
@@ -633,8 +637,12 @@ static void quartz_ota_task(void *pvParameters) {
             }
         }
         uint32_t polls = s_work_polls;
-        if (polls / OTA_POLLS_BETWEEN_CHECKS >
-            last_checked_polls / OTA_POLLS_BETWEEN_CHECKS) {
+        bool time_due = (xTaskGetTickCount() - last_check_tick) >=
+                        pdMS_TO_TICKS((uint32_t)OTA_RECHECK_INTERVAL_S * 1000u);
+        bool polls_due = polls / OTA_POLLS_BETWEEN_CHECKS >
+                         last_checked_polls / OTA_POLLS_BETWEEN_CHECKS;
+        if (time_due || polls_due) {
+            last_check_tick = xTaskGetTickCount();
             last_checked_polls = polls;
             if (quartz_wifi_is_connected()) {
                 ota_check();

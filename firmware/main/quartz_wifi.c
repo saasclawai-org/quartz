@@ -475,6 +475,12 @@ static void start_sta_mode(const char *ssid, const char *pass) {
     esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_set_config(WIFI_IF_STA, &sta_config);
     esp_wifi_start();
+    /* v15: power-save OFF. Boards are mains-powered miners; modem-sleep
+     * buys nothing and is the prime suspect for early-boot SYN-ACKs
+     * arriving on the wire but never being ACKed (qmed4 tcpdump,
+     * 2026-12-21). 'ble on' still re-enters MIN_MODEM coex; 'ble off'
+     * restores PS_NONE. */
+    esp_wifi_set_ps(WIFI_PS_NONE);
 
     g_wifi_state = QZ_WIFI_CONNECTING;
 }

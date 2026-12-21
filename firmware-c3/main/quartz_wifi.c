@@ -706,10 +706,13 @@ static void start_sta_mode(const char *ssid, const char *pass) {
     esp_wifi_set_config(WIFI_IF_STA, &sta_config);
     esp_wifi_start();
 
-    /* Full PS_NONE fights BLE for the radio on C3 (beacon-timeout loops
-     * when BLE provisioning is advertising). MIN_MODEM is the coex-safe
-     * setting that still keeps the AP happy. */
-    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    /* v15: power-save OFF. Boards are mains-powered miners; modem-sleep
+     * buys nothing and is the prime suspect for early-boot SYN-ACKs
+     * arriving on the wire but never being ACKed (qmed4 tcpdump,
+     * 2026-12-21). The old C3 caveat (PS_NONE vs BLE coex) only applies
+     * while BLE is advertising — 'ble on' re-enters MIN_MODEM coex via
+     * quartz_wifi_set_coex_power(); 'ble off' restores PS_NONE. */
+    esp_wifi_set_ps(WIFI_PS_NONE);
 
     g_wifi_state = QZ_WIFI_CONNECTING;
 }
