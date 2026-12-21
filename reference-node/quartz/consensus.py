@@ -104,6 +104,7 @@ def set_device_keys(d):
     DEVICE_KEYS.clear()
     DEVICE_KEYS.update(d or {})
 from .crypto import validate_address, public_key_to_address, verify_signature
+from .qip0001 import receipt_from_coinbase, validate_receipt as _validate_calreceipt
 from .quantum_crypto import (
     MERKLE_AUTH_SIZE,
     QSIG_SIZE,
@@ -1096,6 +1097,15 @@ class ConsensusEngine:
         self.balances = balances  # legacy balance dict (for compatibility)
         self.storage = storage  # optional persistence (OTS slot tracking)
 
+        # QIP-0001 commit-bits (2026-12-21): calibration receipt index —
+        # payout address -> job_bits of the miner's most recent PRIOR
+        # receipt on-chain. This is the damping state (last_served) for
+        # deterministic recomputation; it replaces the serving layer's
+        # runtime ent['last_served'] for calibrated blocks. Rebuilt on
+        # init/reorg from chain scan; maintained on Path-A accepts.
+        self._receipt_index: Dict[str, int] = {}
+        self._receipt_undo: Dict[int, tuple] = {}   # height -> (addr, prev_bits)
+
         # Founder timelock covenant (P0-1): a non-empty founder address
         # list activates it — locks are stamped on new coinbase outputs
         # from now on, and spends of locked outputs are rejected. None/[]
@@ -1163,6 +1173,9 @@ class ConsensusEngine:
         self._chainwork = 0
         for height, block in enumerate(self.blocks):
             self._chainwork += chain_work(block.header.difficulty_target)
+            _receipt, _addr = receipt_from_coinbase(block)
+            if _receipt is not None and _addr:
+                self._receipt_index[_addr] = _receipt['job_bits']
             for tx in block.transactions:
                 # Add outputs (covenant spend-floors recomputed from
                 # consensus rules — rebuilds are rule-faithful by design)
@@ -1257,7 +1270,7 @@ class ConsensusEngine:
                             if state is not None:
                                 ots_seed[addr] = state.wots_used
 
-        return validate_block(
+        _vres = validate_block(
             block=block,
             height=height,
             prev_block=self.tip,
@@ -1269,6 +1282,24 @@ class ConsensusEngine:
                                else (KOLKA_FLOOR, KOLKA_CEIL)),
             target_block_time=self.block_time,
         )
+        if not _vres[0]:
+            return _vres
+
+        # QIP-0001 commit-bits (2026-12-21): a coinbase carrying a CALRECEIPT
+        # is validated by DETERMINISTIC RECOMPUTATION — the header's
+        # difficulty_target must equal what the committed inputs + the
+        # miner's prior ON-CHAIN receipt produce. Stricter-only soft-fork:
+        # blocks without a receipt follow the legacy rules above unchanged.
+        _receipt, _raddr = receipt_from_coinbase(block)
+        if _receipt is not None:
+            _last_served = (self._receipt_index.get(_raddr)
+                            if _raddr else None)
+            _rerr = _validate_calreceipt(block, _receipt, _raddr,
+                                         _last_served, self.block_time)
+            if _rerr:
+                return (False, _rerr, 0)
+
+        return _vres
 
     def accept_block(self, block: Block,
                      expected_difficulty: int = None) -> Tuple[bool, str]:
@@ -1334,6 +1365,15 @@ class ConsensusEngine:
             self._index_main_chain(block, height)
             self._chainwork += chain_work(block.header.difficulty_target)
 
+            # QIP-0001: record this block's calibration receipt as the
+            # miner's damping state (last_served) for the NEXT calibrated
+            # block. Undo snapshots allow reorg restore.
+            _receipt, _raddr = receipt_from_coinbase(block)
+            if _receipt is not None and _raddr:
+                self._receipt_undo[height] = (_raddr,
+                                              self._receipt_index.get(_raddr))
+                self._receipt_index[_raddr] = _receipt['job_bits']
+
             # Difficulty: chain-derived (2026-12-15, Review 03 §05) — one
             # shared function over pure chain data replaces the inline
             # pre-append retarget and the warm-up hold. At a retarget
@@ -1371,6 +1411,16 @@ class ConsensusEngine:
         self._fork_heights[h] = (ph_height + 1) if ph_height is not None \
             else len(self.blocks)
         self._children.setdefault(ph, []).append(h)
+
+    def _rebuild_receipt_index(self):
+        """QIP-0001: rebuild the calibration-receipt damping index from the
+        active chain (used at init and after reorgs)."""
+        self._receipt_index = {}
+        self._receipt_undo = {}
+        for height, blk in enumerate(self.blocks):
+            _receipt, _addr = receipt_from_coinbase(blk)
+            if _receipt is not None and _addr:
+                self._receipt_index[_addr] = _receipt['job_bits']
 
     def _index_main_chain(self, block: Block, height: int):
         """Height-key a main-chain block (2026-12-13 sqlite storage port).
@@ -1644,6 +1694,11 @@ class ConsensusEngine:
         self.current_difficulty = derive_chain_difficulty(
             self.blocks, self.retarget_period, self.block_time,
             default_bits=self._initial_difficulty)
+
+        # QIP-0001: the receipt index describes the ACTIVE chain — rebuild
+        # it from the post-reorg block list (testnet scale: full scan is
+        # cheap; reorgs are rare).
+        self._rebuild_receipt_index()
 
         logger.info(f"✅ Reorg complete — new tip at height {len(self.blocks) - 1}")
         self._process_orphans_for(self.tip.header.hash)

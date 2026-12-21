@@ -131,6 +131,7 @@ from quartz.consensus import (
     timelock_enabled, timelock_status,
     FREEZE_GUARD_STALL_MULTIPLE, FREEZE_GUARD_MIN_INTERVAL_S,
 )
+from quartz.qip0001 import encode_receipt, bits_from_receipt  # QIP-0001
 
 # 2026-12-13 storage port: SQLite persistence lane (QUARTZ_STORAGE=sqlite)
 from quartz.sqlite_store import (
@@ -315,19 +316,27 @@ def _calib_state(chain):
 def _calib_update_rate(chain, addr_key, job_bits, solve_s):
     """Landed-solve rate measurement: a miner that solved a bits-b job in
     t seconds ran at ≈ 2^b / t H/s. Time-weighted EMA per identity.
-    Self-reported hashrate is NEVER used for calibration."""
+    Self-reported hashrate is NEVER used for calibration.
+
+    QIP-0001: also records the EMA-update metadata the receipt commits
+    (alpha_q = update weight ×255, window_s = time since the previous
+    landed solve) — chain-visible calibration provenance."""
     if solve_s <= 0.05:
         solve_s = 0.05
     rate = float(1 << max(1, min(32, int(job_bits)))) / solve_s
     st = _calib_state(chain)
     ent = st.get(addr_key)
+    now = time.time()
     if ent is None:
-        ent = st[addr_key] = {'rate': rate, 'solved': 0, 'ts': time.time(),
-                              'last_served': None}
+        ent = st[addr_key] = {'rate': rate, 'solved': 0, 'ts': now,
+                              'last_served': None,
+                              'alpha_q': 255, 'window_s': 0}
     else:
-        a = 0.5 ** ((time.time() - ent['ts']) / CALIB_HALFLIFE_S)
+        a = 0.5 ** ((now - ent['ts']) / CALIB_HALFLIFE_S)
         ent['rate'] = a * ent['rate'] + (1.0 - a) * rate
-        ent['ts'] = time.time()
+        ent['alpha_q'] = int(round(255.0 * (1.0 - a)))
+        ent['window_s'] = int(min(0xFFFF, max(0, now - ent['ts'])))
+        ent['ts'] = now
     ent['solved'] += 1
     return ent
 
@@ -352,11 +361,25 @@ def calib_target_bits(chain, miner_addr, default_bits):
     # next honest solve re-measures its rate.
     eff_rate = ent['rate'] * (0.5 ** ((time.time() - ent['ts']) / CALIB_HALFLIFE_S))
     n_act = max(2, chain._active_miner_count())
-    t_miner = TESTNET_BLOCK_TIME * n_act
-    want = int(round(math.log2(max(eff_rate, 0.1) * t_miner)))
+    # QIP-0001 (2026-12-21): quantize the rate FIRST and compute bits from
+    # the quantized value — the committed rate_q must reproduce the
+    # decision exactly (serve-time == replay-time, same float ops on the
+    # same integers).
+    rate_q = max(0, min(0xFFFFFFFF, int(round(eff_rate * 256))))
+    want = bits_from_receipt(rate_q, n_act, default_bits, TESTNET_BLOCK_TIME)
     want = max(default_bits + CALIB_DELTA_FLOOR,
                min(default_bits + CALIB_DELTA_CEIL, want))
-    last = ent.get('last_served')
+    # QIP-0001 damping: last_served is the miner's most recent PRIOR
+    # RECEIPT on-chain (job_bits of its last committed receipt) — NOT the
+    # runtime serve state. A replayer sees the same damping input the
+    # server used; unserved jobs no longer skew the ±1 step rule.
+    last = None
+    try:
+        _cons = getattr(chain, 'consensus', None)
+        if _cons is not None and miner_addr:
+            last = getattr(_cons, '_receipt_index', {}).get(miner_addr)
+    except Exception:
+        last = None
     if last is not None:
         # 2026-12-19: step-smoothing operates INSIDE the calibration
         # window, never outside it. The old order (window clamp, then a
@@ -370,7 +393,13 @@ def calib_target_bits(chain, miner_addr, default_bits):
     ent['last_served'] = want
     info = {'addr': key, 'rate_hps': round(ent['rate'], 1),
             'want_bits': want, 'default_bits': default_bits,
-            'n_active': n_act, 'solved': ent['solved']}
+            'n_active': n_act, 'solved': ent['solved'],
+            # QIP-0001 receipt inputs (chain-visible provenance)
+            'rate_q': rate_q,
+            'window_s': int(ent.get('window_s', 0)),
+            'alpha_q': int(ent.get('alpha_q', 255)),
+            'job_bits': want,
+            'last_served_src': ('chain' if last is not None else 'none')}
     return want, info
 
 
@@ -2223,6 +2252,28 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                                   **_eq_info})
                     if QUARTZ_EQUAL_RACE == 'on' and _eq_info is not None:
                         _tpl_block.header.difficulty_target = _eq_bits
+                        # QIP-0001 commit-bits: commit the calibration
+                        # receipt in the coinbase data carrier BEFORE the
+                        # header is hashed — merkle-bound, chain-visible,
+                        # and the exact input set the consensus rule
+                        # recomputes from. The damping state (last_served)
+                        # already comes from the miner's prior on-chain
+                        # receipt via _receipt_index, so serve-time and
+                        # replay-time decisions are identical.
+                        try:
+                            _tpl_block.transactions[0].data = encode_receipt(
+                                _eq_info['rate_q'] / 256.0,
+                                _eq_info['window_s'],
+                                _eq_info['n_active'],
+                                _eq_info['default_bits'],
+                                _eq_info['alpha_q'],
+                                _eq_info['job_bits'])
+                            _tpl_block.build_header()
+                        except Exception as _qip_err:
+                            print(f"⚠️ QIP-0001 receipt commit failed: {_qip_err} — "
+                                  f"serving un-calibrated default instead")
+                            _tpl_block.header.difficulty_target = self.chain.current_difficulty
+                            _tpl_block.build_header()
                     # Attach pending messages as zero-fee data-carrier txs (same
                     # rule as mine_block). P1 adopt reconstructs the adopted block
                     # from this cached template, so carriers must be merkle-bound
