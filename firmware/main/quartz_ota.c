@@ -183,7 +183,10 @@ static int ota_connect(const char *path) {
     }
 
     int sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock < 0) return -1;
+    if (sock < 0) {
+        ESP_LOGW(TAG, "connect: socket() failed errno=%d", errno);
+        return -1;
+    }
 
     struct timeval tv = {.tv_sec = OTA_HTTP_TIMEOUT_S, .tv_usec = 0};
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -194,6 +197,8 @@ static int ota_connect(const char *path) {
     addr.sin_port = htons((uint16_t)port);
     addr.sin_addr = resolved;
     if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        ESP_LOGW(TAG, "connect: %s:%d failed errno=%d (%s)", host, port,
+                 errno, strerror(errno));
         close(sock);
         return -1;
     }
