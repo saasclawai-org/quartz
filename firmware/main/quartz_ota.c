@@ -28,6 +28,9 @@
 
 #include "esp_log.h"
 #include "esp_system.h"
+#include <fcntl.h>
+#include <sys/select.h>
+#include <errno.h>
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_app_format.h"
@@ -60,6 +63,7 @@ static const char *TAG = "QZ.OTA";
 #define OTA_CONFIRM_POLLS          5    /* consecutive work polls to confirm */
 #define OTA_MANIFEST_MAX           2048
 #define OTA_HTTP_TIMEOUT_S         10
+#define OTA_CONNECT_TIMEOUT_S      8    /* v17: bounded non-blocking connect */
 #define OTA_BIN_TIMEOUT_S          60
 #define OTA_CHUNK                  4096
 
@@ -196,12 +200,43 @@ static int ota_connect(const char *path) {
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)port);
     addr.sin_addr = resolved;
-    if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+
+    /* v17: a blocking connect() has NO lwip timeout — when the node is busy
+     * accepting another client, connect() can wedge indefinitely, and
+     * s_ota_in_progress then locks the whole OTA task out forever (the
+     * "silent task" of 2026-12-21). Non-blocking connect + bounded select()
+     * guarantees the fetch always returns. */
+    int _fl = fcntl(sock, F_GETFL, 0);
+    fcntl(sock, F_SETFL, _fl | O_NONBLOCK);
+    int _rc = connect(sock, (struct sockaddr *)&addr, sizeof(addr));
+    if (_rc < 0 && errno != EINPROGRESS) {
         ESP_LOGW(TAG, "connect: %s:%d failed errno=%d (%s)", host, port,
                  errno, strerror(errno));
         close(sock);
         return -1;
     }
+    if (_rc < 0) {
+        fd_set _wset;
+        FD_ZERO(&_wset);
+        FD_SET(sock, &_wset);
+        struct timeval _ctv = {.tv_sec = OTA_CONNECT_TIMEOUT_S, .tv_usec = 0};
+        if (select(sock + 1, NULL, &_wset, NULL, &_ctv) <= 0) {
+            ESP_LOGW(TAG, "connect: %s:%d timed out after %ds", host, port,
+                     OTA_CONNECT_TIMEOUT_S);
+            close(sock);
+            return -1;
+        }
+        int _soerr = 0;
+        socklen_t _solen = sizeof(_soerr);
+        getsockopt(sock, SOL_SOCKET, SO_ERROR, &_soerr, &_solen);
+        if (_soerr != 0) {
+            ESP_LOGW(TAG, "connect: %s:%d failed errno=%d (%s)", host, port,
+                     _soerr, strerror(_soerr));
+            close(sock);
+            return -1;
+        }
+    }
+    fcntl(sock, F_SETFL, _fl);   /* restore blocking for send/recv timeouts */
 
     char req[512];
     int req_len = snprintf(req, sizeof(req),
