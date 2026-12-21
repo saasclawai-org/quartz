@@ -728,6 +728,17 @@ void quartz_wifi_set_full_power(void) {
     ESP_LOGI(TAG, "WiFi full power (PS_NONE) — radio dedicated to WiFi");
 }
 
+static void portal_defer_task(void *arg) {
+    /* 2026-12-20: the portal AP doubles as the ESP-NOW mesh infra, but
+     * firing it 50ms after boot tore the STA down mid-OTA-check and the
+     * LAN OTA never completed (receipt: qmed4 03:12 UTC board report).
+     * Defer 20s — the OTA boot check gets a clean STA window first. */
+    vTaskDelay(pdMS_TO_TICKS(20000));
+    ESP_LOGI(TAG, "Deferred-portal window elapsed — AP (and mesh) up");
+    start_captive_portal();
+    vTaskDelete(NULL);
+}
+
 void quartz_wifi_init(void) {
     /* v089.13 (GH #2): idempotent — the mining-task portal fallback and the
      * deferred task can both reach this; double esp_netif/event-loop init
@@ -765,7 +776,8 @@ void quartz_wifi_init(void) {
     } else {
         if (force_portal)
             ESP_LOGI(TAG, "Portal requested via serial — creds preserved, AP up for re-provisioning");
-        start_captive_portal();
+        ESP_LOGW(TAG, "Portal AP deferred 20s — OTA boot check gets the STA window first");
+        xTaskCreate(portal_defer_task, "qz_portal", 4096, NULL, 2, NULL);
     }
     s_wifi_started = true;
 }
