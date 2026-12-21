@@ -88,6 +88,11 @@ const char *quartz_wifi_reason_str(int reason);                         /* plain
  * Check if WiFi is connected.
  */
 bool quartz_wifi_is_connected(void);
+/* v19: hold-off helper for ESP-NOW/mesh startup. Waits (bounded) until the
+ * STA has held an association for min_stable_ms so ESP-NOW init no longer
+ * collides with the association handshake. Returns true if stable at
+ * return, false if max_wait_ms elapsed first. */
+bool quartz_wifi_sta_stable_wait(uint32_t min_stable_ms, uint32_t max_wait_ms);
 
 /**
  * Wait for WiFi connection (blocking, up to timeout_ms).

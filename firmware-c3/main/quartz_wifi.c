@@ -359,6 +359,10 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
         s_auto_adv_spawned = false;
         g_wifi_state = QZ_WIFI_CONNECTED;
         ESP_LOGI(TAG, "✅ WiFi connected! IP: %s", s_ip_str);
+        /* v19: every reconnect = immediate OTA retry. One flap must not cost
+         * a 30s+ wait (or a desynced-flag death) — the OTA task polls this
+         * flag on its 5s cycle. */
+        quartz_ota_force_check();
     }
 }
 
@@ -785,8 +789,44 @@ void quartz_wifi_init(void) {
     s_wifi_started = true;
 }
 
+/* v19 (2026-12-21): ground-truth the association instead of trusting the
+ * cached two-part flag. The boot-time disconnect/reconnect storm (reasons
+ * 204/205) can leave the flag desynced from the driver while traffic still
+ * flows — the OTA task then believes WiFi is down and goes permanently
+ * silent (Boot G, 2026-12-21: 7 disconnect events in 48s, WiFi up at 52.9s
+ * < 120s timeout, yet zero boot-check lines). esp_wifi_sta_get_ap_info()
+ * returns ESP_OK only while the STA is actually associated; heal the flag
+ * in whichever direction reality points. NOTE: during meshscan holds the
+ * STA is genuinely idle, so this now correctly reports false there too. */
 bool quartz_wifi_is_connected(void) {
+    wifi_ap_record_t ap;
+    bool associated = (esp_wifi_sta_get_ap_info(&ap) == ESP_OK);
+    if (associated && (!s_got_ip || g_wifi_state != QZ_WIFI_CONNECTED)) {
+        s_got_ip = true;
+        g_wifi_state = QZ_WIFI_CONNECTED;
+    } else if (!associated && s_got_ip && g_wifi_state == QZ_WIFI_CONNECTED) {
+        s_got_ip = false;
+        g_wifi_state = QZ_WIFI_CONNECTING;
+    }
     return s_got_ip && (g_wifi_state == QZ_WIFI_CONNECTED);
+}
+
+/* v19: bounded wait for association stability — used by ESP-NOW/mesh
+ * startup so init no longer collides with the association handshake
+ * (deterministic reason-204 @ ~10.5s / 205 @ ~13.9s on every boot). */
+bool quartz_wifi_sta_stable_wait(uint32_t min_stable_ms, uint32_t max_wait_ms) {
+    uint32_t waited_ms = 0, stable_ms = 0;
+    while (waited_ms < max_wait_ms) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        waited_ms += 500;
+        if (quartz_wifi_is_connected()) {
+            stable_ms += 500;
+            if (stable_ms >= min_stable_ms) return true;
+        } else {
+            stable_ms = 0;
+        }
+    }
+    return quartz_wifi_is_connected();
 }
 
 bool quartz_wifi_wait_connected(int timeout_ms) {

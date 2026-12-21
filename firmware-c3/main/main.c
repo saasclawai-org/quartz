@@ -700,6 +700,13 @@ static void deferred_wifi_task(void *arg) {
     /* v089.11: bring mesh up once WiFi exists — v085 rule stays: never
      * pre-confirmation (ESP-NOW coex starves BLE discovery). */
     if (quartz_wallet_is_backup_confirmed()) {
+        /* v19: ESP-NOW init during the STA association handshake collides
+         * with it — every boot shows deterministic handshake timeouts
+         * (reason 204 @ ~10.5s, 205 @ ~13.9s) and the flapping desyncs the
+         * OTA task's wifi state (Boot G, 2026-12-21). Hold ESP-NOW off
+         * until the association has been stable; bounded so a board with
+         * no WiFi still reaches mesh init eventually. */
+        quartz_wifi_sta_stable_wait(15000, 60000);
         quartz_mesh_init();
         quartz_mesh_update_caps(QZ_CAP_IS_MINING |
                                 (quartz_wifi_is_connected() ? QZ_CAP_HAS_WIFI : 0));
@@ -1510,12 +1517,12 @@ void app_main(void) {
          * (v089.10 deferred it for BLE provisioning); the deferred task
          * brings mesh up after WiFi initializes. */
         ESP_LOGI(TAG, "Mesh deferred (WiFi unprovisioned) — radio reserved for BLE");
-    } else if (quartz_wifi_is_connected()) {
-        quartz_mesh_init();
-        quartz_mesh_update_caps(QZ_CAP_HAS_WIFI | QZ_CAP_IS_MINING);
     } else {
-        quartz_mesh_init();
-        quartz_mesh_update_caps(QZ_CAP_IS_MINING);
+        /* v19: app_main no longer brings ESP-NOW up directly — the wifi
+         * init task gates it behind association stability (<=60s bounded),
+         * keeping the radio clear during the STA handshake. Mesh init is
+         * idempotent and caps are set there; this only logs the handoff. */
+        ESP_LOGI(TAG, "Mesh deferred to wifi task (v19: post-association stability gate)");
     }
 
     /* Serial console — always available */
