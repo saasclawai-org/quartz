@@ -3989,6 +3989,7 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
     INFERENCE_PENDING = {}   # request_id → {input, payer, status, ...}
     INFERENCE_RESULTS = {}   # request_id → {prediction, attestation, ...}
     INFERENCE_COUNTER = [0]
+    INFERENCE_PAYTO = os.environ.get('QUARTZ_INFERENCE_PAYTO', '').strip()
 
     # Registered inference nodes (ESP32 boards running ml-demo firmware)
     # In production: boards register on-chain with their PUF fingerprint
@@ -4095,10 +4096,14 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                     'attestation': attestation,
                     'node_id': 'simulated',
                 }
-                # Pay the inference node (to dev wallet in demo)
-                if self.chain.dev_wallet:
-                    dw = self.chain.dev_wallet['address']
-                    self.chain.balances[dw] = self.chain.balances.get(dw, 0) + self.INFERENCE_PRICE_SATS
+                # Payment routing (2026-12-22, Norman): recipient is
+                # configurable — QUARTZ_INFERENCE_PAYTO wins when set;
+                # otherwise the dev wallet remains the demo fallback.
+                payto = self.INFERENCE_PAYTO
+                if not payto and self.chain.dev_wallet:
+                    payto = self.chain.dev_wallet['address']
+                if payto:
+                    self.chain.balances[payto] = self.chain.balances.get(payto, 0) + self.INFERENCE_PRICE_SATS
                 del self.INFERENCE_PENDING[req_id]
                 self.json_response({
                     'request_id': req_id,
@@ -4153,8 +4158,9 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
         }
 
         # Credit inference node
-        if node_addr:
-            self.chain.balances[node_addr] = self.chain.balances.get(node_addr, 0) + self.INFERENCE_PRICE_SATS
+        payto = self.INFERENCE_PAYTO or node_addr
+        if payto:
+            self.chain.balances[payto] = self.chain.balances.get(payto, 0) + self.INFERENCE_PRICE_SATS
 
         del self.INFERENCE_PENDING[req_id]
         self.json_response({'status': 'accepted', 'request_id': req_id})
