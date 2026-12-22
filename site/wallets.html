@@ -1,48 +1,76 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Creating Quartz Wallets — Offline, Dice Roll, Brain Wallet</title>
-<meta name="description" content="How to create a Quartz (QZ) wallet offline: BIP39 mnemonics, dice-roll entropy, brain wallets, and recommended entropy sources. Permissionless — anyone can create one anywhere.">
-<style>
-body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 860px; margin: 0 auto; padding: 0 1rem 3rem; color: #1a1f2e; background: #fff; line-height: 1.55; }
-h1 { color: #00a67e; margin-top: 1.5rem; }
-h2 { color: #0d3b2e; border-bottom: 2px solid #00a67e22; padding-bottom: .3rem; margin-top: 2.2rem; }
-h3 { color: #0d3b2e; margin-top: 1.6rem; }
-pre, code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
-pre { background: #f4f6f8; padding: 1rem; border-radius: 8px; overflow-x: auto; font-size: .88rem; }
-code { background: #eef2f5; padding: .1rem .35rem; border-radius: 4px; font-size: .9em; }
-table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: .92rem; }
-th, td { border: 1px solid #d7dde3; padding: .5rem .7rem; text-align: left; vertical-align: top; }
-th { background: #f0f5f3; }
-.warn { background: #fff4e5; border-left: 4px solid #f59e0b; padding: .8rem 1rem; border-radius: 6px; margin: 1rem 0; }
-.good { background: #e8faf3; border-left: 4px solid #00a67e; padding: .8rem 1rem; border-radius: 6px; margin: 1rem 0; }
-.bad { background: #fdeaea; border-left: 4px solid #d64545; padding: .8rem 1rem; border-radius: 6px; margin: 1rem 0; }
-.dice { background: #f4f6f8; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
-input[type=text], textarea { width: 100%; padding: .6rem; font-family: ui-monospace, monospace; border: 1px solid #ccd4db; border-radius: 6px; font-size: .95rem; box-sizing: border-box; }
-button { background: #00a67e; color: #fff; border: 0; padding: .6rem 1.2rem; border-radius: 6px; font-size: 1rem; cursor: pointer; }
-button:hover { background: #008f6d; }
-.mnemonic-out { font-size: 1.15rem; letter-spacing: .05em; color: #0d3b2e; font-weight: 600; }
-.small { font-size: .85rem; color: #556; }
-</style>
-</head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Creating Quartz Wallets — Offline, Dice Roll, Brain Wallet</title>
+    <meta name="description" content="How to create a Quartz (QZ) wallet offline: BIP39 mnemonics, dice-roll entropy, brain wallets, and recommended entropy sources. Permissionless — anyone can create one anywhere.">
+    <link rel="stylesheet" href="/css/quartz.css">
+    <style>
+        .warnbox { background: rgba(245,158,11,.08); border: 1px solid rgba(245,158,11,.35); border-left: 4px solid #f59e0b; padding: 18px 22px; border-radius: 10px; margin: 24px 0; }
+        .goodbox { background: rgba(0,166,126,.08); border: 1px solid rgba(0,166,126,.35); border-left: 4px solid var(--accent); padding: 18px 22px; border-radius: 10px; margin: 24px 0; }
+        .badbox { background: rgba(214,69,69,.08); border: 1px solid rgba(214,69,69,.35); border-left: 4px solid #d64545; padding: 18px 22px; border-radius: 10px; margin: 24px 0; }
+        .converter { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 28px; margin: 24px 0; }
+        .converter input[type=text] { width: 100%; padding: 12px 14px; font-family: var(--mono); background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; font-size: 1rem; box-sizing: border-box; margin: 10px 0 16px; }
+        .mnemonic-out { font-size: 1.2rem; letter-spacing: .06em; color: var(--accent); font-weight: 600; line-height: 1.8; word-break: break-word; min-height: 1.8em; }
+        ol li, ul li { margin-bottom: 8px; }
+    </style>
+<script>window.fathom = window.fathom || {q: [["set","siteId","to1b70cl"],["trackPageview"]]};</script><script src="https://analytics.saasclaw.ai/tracker.js" defer id="fathom-script"></script></head>
 <body>
-<h1>&#128274; Creating Quartz Wallets</h1>
-<p><strong>Anyone can create a Quartz (QZ) wallet, anywhere, entirely offline.</strong> No registration, no network, no permission — a wallet is just a keypair derived from entropy, and the chain accepts signatures from any keypair. Receiving QZ requires nothing at all.</p>
+    <div class="crystal-bg"></div>
 
-<h2>How a Quartz wallet works</h2>
-<ol>
-  <li><strong>Entropy</strong> — 128 bits of randomness (16 bytes).</li>
-  <li><strong>BIP39 mnemonic</strong> — those 128 bits map to 12 words from the standard 2048-word English wordlist, with a 4-bit checksum so typos are detectable. (24 words = 256 bits also works.)</li>
-  <li><strong>Seed</strong> — the words run through PBKDF2-HMAC-SHA512 (2048 rounds, salt <code>mnemonic</code> + an <em>optional passphrase</em>).</li>
-  <li><strong>Keypair</strong> — Ed25519, derived via the Quartz path <code>m/44'/789'/account'/0'/index'</code> (coin type 789 is Quartz-specific, so the same 12 words produce a <em>different</em> keypair under Bitcoin or Ethereum — no cross-chain collisions).</li>
-  <li><strong>Address</strong> — <code>prefix ‖ SHA-256(pubkey)[:20] ‖ checksum</code>, Base58-encoded. <code>Q</code> prefix on mainnet, <code>T</code> on testnet.</li>
-</ol>
-<p>Every step uses standard primitives and the 2048-word list, so any wallet — created by the node, by dice, or by hand-entered entropy — is reproducible and verifiable offline.</p>
+    <nav class="quartz-nav">
+      <div class="quartz-nav-inner">
+        <a href="/" class="quartz-nav-logo">🔮 Quartz</a>
+        <button class="quartz-nav-toggle" onclick="this.classList.toggle('open');this.parentElement.querySelector('.quartz-nav-links').classList.toggle('open')" aria-label="Menu"><span></span><span></span></button><div class="quartz-nav-links">
+          <a href="/hardware.html">Hardware</a>
+          <a href="/mining.html">Mining</a>
+          <a href="/energy.html">Energy</a>
+          <a href="/iot.html" style="color:#00d4aa;font-weight:600">IoT</a>
+          <a href="/meshtastic.html" style="color:#00d4aa;font-weight:600">Meshtastic</a>
+          <a href="/tokenomics.html">Tokenomics</a>
+          <a href="/agents.html">Agents</a>
+          <a href="/tenets.html" style="color:#00d4aa;font-weight:600">Tenets</a>
+          <a href="/lessons.html" style="color:#00d4aa;font-weight:600">Lessons</a>
+          <a href="/provenance.html" style="color:#00d4aa;font-weight:600">Provenance</a>
+          <a href="/security.html">Security</a>
+          <a href="/quantum-safe-cryptocurrency.html" style="color:#f59e0b;font-weight:600">Quantum</a>
+          <a href="/metrics.html" style="color:#00d4aa;font-weight:600">Metrics</a><a href="/network.html" style="color:#00d4aa;font-weight:600">Network</a><a href="/bridge.html" style="color:#ff6b35;font-weight:600">Bridge</a>
+          <a href="/demos/">Demos</a><a href="/explorer/">Explorer</a><a href="/names.html">Names</a>
+          <a href="/wallet/">Wallet</a>
+          <a href="/download.html">Download</a><a href="/flash.html">Flasher</a><a href="/node.html">Node</a>
+      <a href="/setup.html" style="color:#00d4aa;font-weight:600">Setup</a>
+        </div>
+      </div>
+    </nav>
 
-<h2>Method 1 — Node CLI</h2>
-<p>On a machine with the Quartz node code (this is how the seed creates its wallets):</p>
+    <div class="hero" style="padding: 80px 24px 50px;">
+        <h1>Creating Quartz Wallets</h1>
+        <p class="tagline">Anyone can create a Quartz wallet, anywhere, entirely offline. No registration, no permission — a wallet is just a keypair derived from entropy.</p>
+    </div>
+
+    <div class="container">
+
+        <section>
+            <h2>How a Quartz wallet works</h2>
+            <p class="section-subtitle">Five deterministic steps — every one uses standard primitives and the public BIP39 wordlist, so any wallet is reproducible and verifiable offline.</p>
+            <div class="card">
+                <ol>
+                    <li><strong>Entropy</strong> — 128 bits of randomness (16 bytes).</li>
+                    <li><strong>BIP39 mnemonic</strong> — those 128 bits map to 12 words from the standard 2048-word English wordlist, with a 4-bit checksum so typos are detectable. (24 words = 256 bits also works.)</li>
+                    <li><strong>Seed</strong> — the words run through PBKDF2-HMAC-SHA512 (2048 rounds, salt <code>mnemonic</code> + an <em>optional passphrase</em>).</li>
+                    <li><strong>Keypair</strong> — Ed25519, derived via the Quartz path <code>m/44'/789'/account'/0'/index'</code> (coin type 789 is Quartz-specific, so the same 12 words produce a <em>different</em> keypair under Bitcoin or Ethereum — no cross-chain collisions).</li>
+                    <li><strong>Address</strong> — <code>prefix ‖ SHA-256(pubkey)[:20] ‖ checksum</code>, Base58-encoded. <code>Q</code> prefix on mainnet, <code>T</code> on testnet.</li>
+                </ol>
+            </div>
+        </section>
+
+        <section>
+            <h2>Three ways to create one</h2>
+            <p class="section-subtitle">Pick your entropy source. All three produce equivalent-strength wallets.</p>
+
+            <h3 style="color: var(--accent);">Method 1 — Node CLI</h3>
+            <p>On a machine with the Quartz node code (this is how the seed creates its wallets):</p>
 <pre>cd /srv/quartz-node   # or your quartz checkout
 python3 -c "
 import sys; sys.path.insert(0, '.')
@@ -53,63 +81,83 @@ print('mnemonic:', ' '.join(w['mnemonic']))
 print('privkey :', w['private_key'])
 "</pre>
 
-<h2>Method 2 — Dice roll (recommended for cold storage)</h2>
-<p>A six-sided die is a genuine entropy source. <strong>50 rolls → 129.25 bits → we scale to exactly 128 bits</strong>, which is full BIP39 strength — a dice wallet is mathematically no weaker than a randomly generated one.</p>
-<div class="dice">
-<h3>Procedure</h3>
-<ol>
-  <li>Use a casino-grade or sharp-edged die on a flat surface. Roll <strong>50 times</strong>, recording each result (1–6) in order.</li>
-  <li>Treat the sequence as a base-6 number; the converter below scales it to 128 bits and produces your 12 words with checksum.</li>
-  <li><strong>Write the 12 words on paper.</strong> That paper is the wallet.</li>
-  <li>To get the address, import the words into the node CLI or wallet app (offline machine recommended) — the address is derived deterministically from the words, so it can be recomputed any time.</li>
-</ol>
-<label for="rolls">Enter 50 dice results (1–6), spaces or commas OK:</label><br>
-<input type="text" id="rolls" placeholder="e.g. 3 5 1 1 6 2 4 4 6 5 2 3 1 6 6 5 3 1 2 4 1 6 3 5 5 2 2 1 4 6 6 3 2 5 1 4 4 2 6 3 5 1 1 3 6 2 5 4 6 2">
-<br><br>
-<button onclick="rollToMnemonic()">Generate mnemonic</button>
-<p class="small">Bias-free mapping: the rolls form one big base-6 integer, scaled by <code>N × 2¹²⁸ / 6⁵⁰</code> — every 128-bit value is equally reachable.</p>
-<pre id="mnemonic-out" class="mnemonic-out">—</pre>
-<p class="small">For 24 words (256 bits): roll 100 times and select the 24-word output in the same converter.</p>
-</div>
+            <h3 style="color: var(--accent); margin-top: 36px;">Method 2 — Dice roll (recommended for cold storage)</h3>
+            <p>A six-sided die is a genuine entropy source. <strong>50 rolls → 129.25 bits → scaled to exactly 128 bits</strong> — a dice wallet is mathematically no weaker than a randomly generated one.</p>
+            <div class="card">
+                <ol>
+                    <li>Use a casino-grade or sharp-edged die on a flat surface. Roll <strong>50 times</strong>, recording each result (1–6) in order.</li>
+                    <li>Treat the sequence as one big base-6 number; the converter below scales it to 128 bits and produces your 12 words with checksum.</li>
+                    <li><strong>Write the 12 words on paper.</strong> That paper is the wallet.</li>
+                    <li>To get the address, import the words into the node CLI or wallet app (offline machine recommended) — the address is derived deterministically from the words, so it can be recomputed any time.</li>
+                </ol>
+            </div>
 
-<h2>Method 3 — Offline machine, <code>/dev/urandom</code></h2>
-<p>On an air-gapped Linux box (never-booted-online laptop or Raspberry Pi with a fresh OS):</p>
+            <h3 style="color: var(--accent); margin-top: 36px;">Method 3 — Offline machine, <code>/dev/urandom</code></h3>
+            <p>On an air-gapped Linux box (never-booted-online laptop or Raspberry Pi with a fresh OS):</p>
 <pre>python3 -c "
 import os
 entropy = os.urandom(16)   # 128 bits
 print([int(b) for b in entropy])
 "</pre>
-<p>Feed those bytes through the BIP39 converter (same as the dice path — entropy in, 12 words out). The machine never needs to touch a network.</p>
+            <p>Feed those bytes through the BIP39 converter (same as the dice path — entropy in, 12 words out). The machine never needs to touch a network.</p>
+        </section>
 
-<h2>Recommended entropy sources</h2>
-<table>
-<tr><th>Source</th><th>Strength</th><th>Verdict</th></tr>
-<tr><td><strong>Dice (50+ rolls, d6)</strong></td><td>~129 bits raw</td><td>✅ Recommended — simple, auditable, physical</td></tr>
-<tr><td><strong>Coin flips (128 flips)</strong></td><td>128 bits</td><td>✅ Good — slower but bulletproof; heads=1, tails=0</td></tr>
-<tr><td><strong><code>/dev/urandom</code> on an offline machine</strong></td><td>128+ bits</td><td>✅ Recommended — OS CSPRNG, zero network exposure</td></tr>
-<tr><td><strong>Hardware RNG stick / security key</strong></td><td>device-dependent</td><td>✅ Good if you trust the device</td></tr>
-<tr><td>Shuffled deck cards (well-executed riffle stack)</td><td>~220 bits theoretical</td><td>⚠️ OK — real-world shuffles are weakly random; only for experts</td></tr>
-<tr><td>Human-chosen 12 words ("brain wallet")</td><td>&lt;40 bits effective</td><td>⛔ <strong>Never</strong> — wordlist-enumerable in minutes</td></tr>
-<tr><td>Online wallet generators</td><td>unknown</td><td>⛔ <strong>Never</strong> — the site may log or leak your keys</td></tr>
-<tr><td>Photos of your desk / keyboard mashing / song lyrics</td><td>&lt;30 bits effective</td><td>⛔ <strong>Never</strong></td></tr>
-</table>
+        <section>
+            <h2>Recommended entropy sources</h2>
+            <p class="section-subtitle">Where your 128 bits should come from — and where they should never come from.</p>
+            <div class="card" style="padding: 0; overflow: hidden;">
+                <div class="table-wrap">
+                <table>
+                    <tr><th>Source</th><th>Strength</th><th>Verdict</th></tr>
+                    <tr><td><strong>Dice (50+ rolls, d6)</strong></td><td>~129 bits raw</td><td>✅ Recommended — simple, auditable, physical</td></tr>
+                    <tr><td><strong>Coin flips (128 flips)</strong></td><td>128 bits</td><td>✅ Good — slower but bulletproof; heads=1, tails=0</td></tr>
+                    <tr><td><strong><code>/dev/urandom</code> on an offline machine</strong></td><td>128+ bits</td><td>✅ Recommended — OS CSPRNG, zero network exposure</td></tr>
+                    <tr><td><strong>Hardware RNG / security key</strong></td><td>device-dependent</td><td>✅ Good if you trust the device</td></tr>
+                    <tr><td>Shuffled deck of cards</td><td>~220 bits theoretical</td><td>⚠️ OK — real-world shuffles are weakly random; experts only</td></tr>
+                    <tr><td>Human-chosen 12 words ("brain wallet")</td><td>&lt;40 bits effective</td><td>⛔ <strong>Never</strong> — wordlist-enumerable in minutes</td></tr>
+                    <tr><td>Online wallet generators</td><td>unknown</td><td>⛔ <strong>Never</strong> — the site may log or leak your keys</td></tr>
+                    <tr><td>Photos of your desk / keyboard mashing / song lyrics</td><td>&lt;30 bits effective</td><td>⛔ <strong>Never</strong></td></tr>
+                </table>
+                </div>
+            </div>
 
-<div class="warn"><strong>Brain wallets — technically possible, practically dangerous.</strong> Any 12 checksum-valid words derive a valid wallet deterministically, so a "memorable phrase" wallet works. But humans pick predictable words, and attackers enumerate likely combinations at billions of guesses per second. If you insist on a brain wallet, use the <strong>optional passphrase</strong> as a second factor — the PBKDF2 salt includes it, so words + secret passphrase is meaningfully stronger than words alone. Still: dice beats memory.</div>
+            <div class="warnbox"><strong>Brain wallets — technically possible, practically dangerous.</strong> Any 12 checksum-valid words derive a valid wallet deterministically, so a "memorable phrase" wallet works. But humans pick predictable words, and attackers enumerate likely combinations at billions of guesses per second. If you insist on a brain wallet, use the <strong>optional passphrase</strong> as a second factor — the PBKDF2 salt includes it, so words + secret passphrase is meaningfully stronger than words alone. Still: dice beats memory.</div>
+        </section>
 
-<h2>Security checklist</h2>
-<ul>
-<li><strong>Generate offline.</strong> The dice method needs nothing but a die and paper. If you use a machine, use one that has never been online (or a live Linux USB session with networking disabled).</li>
-<li><strong>The words ARE the wallet.</strong> Whoever holds the 12 words holds every QZ the address ever receives. Paper + pen beats photos; photos beat cloud notes.</li>
-<li><strong>Two copies, two places.</strong> Fire/theft hedge — but never photograph them, and never type them into a networked device.</li>
-<li><strong>Optional passphrase</strong> adds a second factor for physical theft — but a forgotten passphrase is as fatal as lost words.</li>
-<li><strong>Testnet vs mainnet:</strong> the address prefix follows the network (<code>T</code> = testnet, <code>Q</code> = mainnet). Same words, different network — keep them separated.</li>
-<li><strong>Send a small test amount first</strong> before moving meaningful value to any freshly created address.</li>
-</ul>
+        <section>
+            <h2>The converter</h2>
+            <p class="section-subtitle">Enter 50 dice rolls → get your BIP39 mnemonic. Runs entirely in your browser: unbiased base-6 scaling into 128 bits, checksum computed with Web Crypto SHA-256, words from the real 2048-word list served by this site.</p>
 
-<div class="good"><strong>Bottom line:</strong> 50 dice rolls on your kitchen table + this page's converter = a wallet as strong as anything the node generates. The chain doesn't care where the entropy came from — only that the signature verifies.</div>
+            <div class="converter">
+                <label for="rolls">Enter 50 dice results (1–6), spaces or commas OK:</label>
+                <input type="text" id="rolls" placeholder="e.g. 3 5 1 1 6 2 4 4 6 5 2 3 1 6 6 5 3 1 2 4 1 6 3 5 5 2 2 1 4 6 6 3 2 5 1 4 4 2 6 3 5 1 1 3 6 2 5 4 6 2">
+                <button onclick="rollToMnemonic()">Generate mnemonic</button>
+                <p class="mnemonic-out" id="mnemonic-out" style="margin-top: 20px;">—</p>
+                <p style="color: var(--muted); font-size: .85rem; margin-top: 14px;">For 24 words (256 bits): roll 100 times — same converter logic, double the entropy. For high-value wallets, prefer doing this on an <strong>offline machine</strong> with the node's Python tooling; this page is the convenience version.</p>
+            </div>
+        </section>
 
-<h2>Converter reference</h2>
-<p class="small">The converter below is client-side JavaScript using the same BIP39 wordlist (<code>bip39_english.txt</code>, served from this site) and Web Crypto SHA-256 for the checksum. For high-value wallets, prefer doing this on an offline machine with the node's Python tooling — this page is the convenience version.</p>
+        <section>
+            <h2>Security checklist</h2>
+            <div class="card">
+                <ul>
+                    <li><strong>Generate offline.</strong> The dice method needs nothing but a die and paper. If you use a machine, use one that has never been online (or a live Linux USB session with networking disabled).</li>
+                    <li><strong>The words ARE the wallet.</strong> Whoever holds the 12 words holds every QZ the address ever receives. Paper + pen beats photos; photos beat cloud notes.</li>
+                    <li><strong>Two copies, two places.</strong> Fire/theft hedge — but never photograph them, and never type them into a networked device.</li>
+                    <li><strong>Optional passphrase</strong> adds a second factor for physical theft — but a forgotten passphrase is as fatal as lost words.</li>
+                    <li><strong>Testnet vs mainnet:</strong> the address prefix follows the network (<code>T</code> = testnet, <code>Q</code> = mainnet). Same words, different network.</li>
+                    <li><strong>Send a small test amount first</strong> before moving meaningful value to any freshly created address.</li>
+                </ul>
+            </div>
+            <div class="goodbox"><strong>Bottom line:</strong> 50 dice rolls on your kitchen table + the converter above = a wallet as strong as anything the node generates. The chain doesn't care where the entropy came from — only that the signature verifies.</div>
+        </section>
+
+    </div>
+
+    <footer>
+        <p>🔮 Quartz — permissionless wallet creation</p>
+        <p><a href="/wallet/">Wallet app</a> · <a href="/explorer/">Explorer</a> · <a href="/security.html">Security</a> · <a href="/download.html">Download</a></p>
+    </footer>
 
 <script>
 const WORDS_URL = '/bip39_english.txt';
@@ -122,7 +170,7 @@ async function loadWords() {
   if (WORDS.length !== 2048) throw new Error('wordlist load failed');
   return WORDS;
 }
-async function sha256(bytes) {
+async function sha256Bytes(bytes) {
   const h = await crypto.subtle.digest('SHA-256', bytes);
   return new Uint8Array(h);
 }
@@ -131,8 +179,7 @@ function rollsToEntropy(rolls) {
   if (rolls.some(r => r < 1 || r > 6)) throw new Error('rolls must be 1–6');
   let n = 0n;
   for (const r of rolls) n = n * 6n + BigInt(r - 1);
-  // unbiased scale into exactly 128 bits
-  let e = (n << 128n) / (6n ** 50n);
+  let e = (n << 128n) / (6n ** 50n);   // unbiased scale into exactly 128 bits
   const out = new Uint8Array(16);
   for (let i = 15; i >= 0; i--) { out[i] = Number(e & 0xffn); e >>= 8n; }
   return out;
@@ -144,8 +191,7 @@ async function rollToMnemonic() {
     const rolls = raw.split(/[\s,]+/).filter(Boolean).map(Number);
     const words = await loadWords();
     const entropy = rollsToEntropy(rolls);
-    const hash = await sha256(entropy);
-    // 128 bits entropy + first 4 bits of hash as checksum → 132 bits → 12 words
+    const hash = await sha256Bytes(entropy);
     const bits = [];
     for (const b of entropy) for (let i = 7; i >= 0; i--) bits.push((b >> i) & 1);
     for (let i = 7; i >= 4; i--) bits.push((hash[0] >> i) & 1);   // 4 checksum bits
@@ -155,13 +201,13 @@ async function rollToMnemonic() {
       for (let j = 0; j < 11; j++) idx = (idx << 1) | bits[i * 11 + j];
       mn.push(words[idx]);
     }
+    out.style.color = 'var(--accent)';
     out.textContent = mn.join(' ');
   } catch (e) {
+    out.style.color = '#ff6b6b';
     out.textContent = '⚠️ ' + e.message;
   }
 }
 </script>
-
-<p class="small">References: BIP39 wordlist served from this page's directory; derivation matches <code>quartz/crypto.py</code> (PBKDF2-HMAC-SHA512, Ed25519, path m/44'/789'). Testnet note: address prefix is network-dependent — same words, different network, different address.</p>
 </body>
 </html>
