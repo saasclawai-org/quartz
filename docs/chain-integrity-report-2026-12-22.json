@@ -1,0 +1,333 @@
+{
+ "started": "2026-12-22T04:33:43Z",
+ "blocks_analyzed": 11348,
+ "crystal_impl_crosscheck": "10/10 identical to node reference",
+ "genesis": {
+  "height": 0,
+  "version": 1,
+  "timestamp": 1797353752,
+  "difficulty_hdr": 12,
+  "difficulty_col": 12,
+  "nonce": 13035,
+  "txs": 1,
+  "hash": "00006397915cfa92b142b04f6bc6150ecf73bd9271e13000299b8a8576e822b7",
+  "zero_bits": 17,
+  "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+  "merkle": "6ce8db630b926bbcad8a2ed6c36bc26540878546b88bcc512913a7ec26194b5f"
+ },
+ "structural": {
+  "canonical_hash_mismatch": 0,
+  "linkage_breaks": 0,
+  "timestamp_violations": 0,
+  "merkle_mismatch": 0,
+  "coinbase_commit_violations": 0,
+  "column_vs_header_field_mismatches": 0,
+  "samples": []
+ },
+ "vd3_genesis_spec": {
+  "version": 1,
+  "timestamp": 0,
+  "difficulty_target": 16,
+  "coinbase": "faucet"
+ },
+ "genesis_vs_pin": {
+  "timestamp_match": false,
+  "difficulty_match": false,
+  "empty_match": false
+ },
+ "pow": {
+  "reproduced": 10709,
+  "unverifiable": 639,
+  "hit_rate": 94.37,
+  "variants": {
+   "(1, 16384, False)": 9579,
+   "(1, 16384, True)": 1109,
+   "(0, 16384, False)": 7,
+   "(0, 16384, True)": 2,
+   "(1, 32768, False)": 2,
+   "(0, 32768, False)": 2,
+   "(0, 262144, False)": 4,
+   "(0, 262144, True)": 1,
+   "(1, 32768, True)": 1,
+   "(1, 262144, True)": 1,
+   "(1, 262144, False)": 1
+  },
+  "miss_samples": [
+   {
+    "height": 0,
+    "difficulty": 12,
+    "miner": "000000000000",
+    "sha256_header_zb": 17
+   },
+   {
+    "height": 8737,
+    "difficulty": 14,
+    "miner": "000000000000",
+    "sha256_header_zb": 0
+   },
+   {
+    "height": 8744,
+    "difficulty": 15,
+    "miner": "000000000000",
+    "sha256_header_zb": 0
+   },
+   {
+    "height": 8747,
+    "difficulty": 15,
+    "miner": "000000000000",
+    "sha256_header_zb": 1
+   },
+   {
+    "height": 8752,
+    "difficulty": 14,
+    "miner": "000000000000",
+    "sha256_header_zb": 0
+   },
+   {
+    "height": 8753,
+    "difficulty": 13,
+    "miner": "000000000000",
+    "sha256_header_zb": 2
+   },
+   {
+    "height": 8754,
+    "difficulty": 13,
+    "miner": "000000000000",
+    "sha256_header_zb": 5
+   },
+   {
+    "height": 8759,
+    "difficulty": 13,
+    "miner": "000000000000",
+    "sha256_header_zb": 5
+   },
+   {
+    "height": 8785,
+    "difficulty": 16,
+    "miner": "000000000000",
+    "sha256_header_zb": 0
+   },
+   {
+    "height": 8786,
+    "difficulty": 16,
+    "miner": "000000000000",
+    "sha256_header_zb": 1
+   },
+   {
+    "height": 8809,
+    "difficulty": 16,
+    "miner": "000000000000",
+    "sha256_header_zb": 2
+   },
+   {
+    "height": 8825,
+    "difficulty": 17,
+    "miner": "000000000000",
+    "sha256_header_zb": 0
+   },
+   {
+    "height": 8898,
+    "difficulty": 17,
+    "miner": "000000000000",
+    "sha256_header_zb": 0
+   },
+   {
+    "height": 8900,
+    "difficulty": 16,
+    "miner": "000000000000",
+    "sha256_header_zb": 1
+   },
+   {
+    "height": 8902,
+    "difficulty": 16,
+    "miner": "000000000000",
+    "sha256_header_zb": 0
+   },
+   {
+    "height": 8905,
+    "difficulty": 14,
+    "miner": "000000000000",
+    "sha256_header_zb": 1
+   },
+   {
+    "height": 8910,
+    "difficulty": 14,
+    "miner": "000000000000",
+    "sha256_header_zb": 0
+   },
+   {
+    "height": 8911,
+    "difficulty": 14,
+    "miner": "000000000000",
+    "sha256_header_zb": 5
+   },
+   {
+    "height": 8924,
+    "difficulty": 15,
+    "miner": "000000000000",
+    "sha256_header_zb": 1
+   },
+   {
+    "height": 8926,
+    "difficulty": 12,
+    "miner": "000000000000",
+    "sha256_header_zb": 0
+   }
+  ],
+  "by_miner_top": {
+   "000000000000": {
+    "(1, 16384, False)": 9579,
+    "(1, 16384, True)": 1109
+   }
+  }
+ },
+ "signatures": {
+  "ed25519_verified_ok": 1587,
+  "ed25519_VERIFIED_FAIL": 0,
+  "zero_sig_synthetic": 0,
+  "wots_plus": 0,
+  "rule": "wire from||to||sats (reconstructed) + sighash fallback",
+  "fail_samples": []
+ },
+ "ledger": {
+  "final_utxos_mine": 12807,
+  "final_utxos_stored": 12807,
+  "utxo_only_in_replay": 0,
+  "utxo_only_in_stored": 0,
+  "utxo_field_mismatches": 0,
+  "double_spends": 0,
+  "missing_inputs": 0,
+  "overspends": 0,
+  "coinbase_overpays": 1499,
+  "total_coinbase_emitted": 47662401523046,
+  "total_fees_collected": 1523046,
+  "supply_vs_cap_pct": 1134.8191,
+  "replay_balances": 24,
+  "stored_balances": 22,
+  "balance_mismatches": {}
+ },
+ "difficulty_replay": {
+  "engine": "node retarget_difficulty_bits (workrate), RETARGET_PERIOD=1",
+  "mismatches": 9895,
+  "samples": [
+   {
+    "height": 1,
+    "expected": 12,
+    "recorded": 16
+   },
+   {
+    "height": 7,
+    "expected": 16,
+    "recorded": 14
+   },
+   {
+    "height": 21,
+    "expected": 15,
+    "recorded": 14
+   },
+   {
+    "height": 22,
+    "expected": 15,
+    "recorded": 14
+   },
+   {
+    "height": 23,
+    "expected": 15,
+    "recorded": 14
+   },
+   {
+    "height": 24,
+    "expected": 15,
+    "recorded": 13
+   },
+   {
+    "height": 40,
+    "expected": 14,
+    "recorded": 13
+   },
+   {
+    "height": 41,
+    "expected": 14,
+    "recorded": 13
+   },
+   {
+    "height": 42,
+    "expected": 14,
+    "recorded": 13
+   },
+   {
+    "height": 43,
+    "expected": 14,
+    "recorded": 13
+   },
+   {
+    "height": 44,
+    "expected": 14,
+    "recorded": 13
+   },
+   {
+    "height": 45,
+    "expected": 14,
+    "recorded": 13
+   },
+   {
+    "height": 46,
+    "expected": 14,
+    "recorded": 13
+   },
+   {
+    "height": 47,
+    "expected": 14,
+    "recorded": 13
+   },
+   {
+    "height": 48,
+    "expected": 14,
+    "recorded": 13
+   }
+  ]
+ },
+ "cross_node": {
+  "replay_tip_height": 11347,
+  "replay_tip_hash": "b02a66a4f4a4df56aa399c0449cc884b2deba12a253e6191ad5eadf996ce8798",
+  "nodes": {
+   "seed": {
+    "height": 11347,
+    "total_supply": 47624599996000,
+    "_raw_keys": [
+     "height",
+     "best_hash",
+     "genesis_hash",
+     "chainwork",
+     "difficulty",
+     "block_time",
+     "total_supply",
+     "total_supply_qz",
+     "max_supply",
+     "circulating_pct",
+     "miner_count",
+     "miners_total"
+    ]
+   },
+   "refnode": {
+    "height": 11346,
+    "total_supply": 47620399996000,
+    "_raw_keys": [
+     "height",
+     "best_hash",
+     "genesis_hash",
+     "chainwork",
+     "difficulty",
+     "block_time",
+     "total_supply",
+     "total_supply_qz",
+     "max_supply",
+     "circulating_pct",
+     "miner_count",
+     "miners_total"
+    ]
+   }
+  }
+ },
+ "finished": "2026-12-22T04:33:55Z"
+}
