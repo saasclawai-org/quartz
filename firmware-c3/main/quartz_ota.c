@@ -331,7 +331,10 @@ static bool ota_fetch_manifest(struct ota_manifest *m,
     memset(resp, 0, sizeof(resp));
 
     int sock = ota_connect(OTA_MANIFEST_PATH);
-    if (sock < 0) return false;
+    if (sock < 0) {
+        ESP_LOGW(TAG, "manifest: connect failed");
+        return false;
+    }
 
     int status = 0;
     long clen = 0;
@@ -406,7 +409,20 @@ static bool ota_fetch_manifest(struct ota_manifest *m,
     *payload_len = plen;
 
     uint8_t sig[64];
-    if (!hex_to_bytes(sig_hex, sig, sizeof(sig))) return false;
+    /* v20 ROOT-CAUSE FIX (2026-12-22, Pi agent 514f3d9): ota_signature_split
+     * returns a pointer INTO the response buffer. strlen() from that point
+     * counts the 128 hex chars PLUS the closing quote PLUS the root brace =
+     * 130, so the strlen != out_len*2 check in hex_to_bytes (130 != 128)
+     * ALWAYS failed and ota_fetch_manifest returned false SILENTLY — before
+     * any signature verdict, before any bins GET. No miner could ever
+     * complete an OTA. Bound the hex to exactly 128 chars and log failure. */
+    char sig_hex_buf[129];
+    memcpy(sig_hex_buf, sig_hex, 128);
+    sig_hex_buf[128] = 0;
+    if (!hex_to_bytes(sig_hex_buf, sig, sizeof(sig))) {
+        ESP_LOGW(TAG, "manifest: signature hex decode failed");
+        return false;
+    }
 
     if (ed25519_verify(sig, (const unsigned char *)payload_buf, plen,
                        QZ_OTA_PUBKEY) != 1) {

@@ -331,7 +331,10 @@ static bool ota_fetch_manifest(struct ota_manifest *m,
     memset(resp, 0, sizeof(resp));
 
     int sock = ota_connect(OTA_MANIFEST_PATH);
-    if (sock < 0) return false;
+    if (sock < 0) {
+        ESP_LOGW(TAG, "manifest: connect failed");
+        return false;
+    }
 
     int status = 0;
     long clen = 0;
@@ -406,7 +409,18 @@ static bool ota_fetch_manifest(struct ota_manifest *m,
     *payload_len = plen;
 
     uint8_t sig[64];
-    if (!hex_to_bytes(sig_hex, sig, sizeof(sig))) return false;
+    /* v20 ROOT-CAUSE FIX (2026-12-22, Pi agent 514f3d9): sig_hex points into
+     * the response buffer; strlen() counts 128 hex chars + closing quote +
+     * root brace = 130, so hex_to_bytes' strlen check (130 != 128) ALWAYS
+     * failed and the manifest was rejected SILENTLY — no bins GET, ever.
+     * Bound the hex to exactly 128 chars and log the failure. */
+    char sig_hex_buf[129];
+    memcpy(sig_hex_buf, sig_hex, 128);
+    sig_hex_buf[128] = 0;
+    if (!hex_to_bytes(sig_hex_buf, sig, sizeof(sig))) {
+        ESP_LOGW(TAG, "manifest: signature hex decode failed");
+        return false;
+    }
 
     if (ed25519_verify(sig, (const unsigned char *)payload_buf, plen,
                        QZ_OTA_PUBKEY) != 1) {
