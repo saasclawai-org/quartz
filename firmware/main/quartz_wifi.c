@@ -89,6 +89,8 @@ int quartz_wifi_node_port(void) {
  * NVS credential storage
  * ============================================================ */
 
+static void save_wifi_creds(const char *ssid, const char *pass);   /* v37 fwd decl — repair-on-load */
+
 static bool load_wifi_creds(char *ssid, size_t ssid_len, char *pass, size_t pass_len) {
     nvs_handle_t h;
     if (nvs_open(WIFI_NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
@@ -97,7 +99,24 @@ static bool load_wifi_creds(char *ssid, size_t ssid_len, char *pass, size_t pass
     esp_err_t e2 = nvs_get_str(h, WIFI_KEY_PASS, pass, &pass_len);
     nvs_close(h);
 
-    return (e1 == ESP_OK && e2 == ESP_OK && ssid[0] != '\0');
+    if (e1 != ESP_OK || e2 != ESP_OK || ssid[0] == '\0') return false;
+
+    /* v37: repair the ssid+pass concatenation corruption (v36 receipt:
+     * stored ssid = "OnNetworks53 33539784" — an older firmware's CLI
+     * wrote both into the ssid key; the driver then scanned reason 201
+     * forever). If the stored SSID ends with " <pass>", split it and
+     * persist the repair. */
+    size_t slen = strnlen(ssid, ssid_len);
+    size_t plen = strnlen(pass, pass_len);
+    if (plen > 0 && slen > plen + 1 &&
+        strncmp(ssid + slen - plen, pass, plen) == 0 &&
+        ssid[slen - plen - 1] == ' ') {
+        ssid[slen - plen - 1] = '\0';
+        save_wifi_creds(ssid, pass);
+        ESP_LOGW(TAG, "v37: repaired concatenated SSID store — ssid now \"%s\", pass kept (%d chars)",
+                 ssid, (int)plen);
+    }
+    return true;
 }
 
 static void save_wifi_creds(const char *ssid, const char *pass) {
