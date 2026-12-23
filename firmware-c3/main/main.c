@@ -706,8 +706,19 @@ static void deferred_wifi_task(void *arg) {
          * OTA task's wifi state (Boot G, 2026-12-21). Hold ESP-NOW off
          * until the association has been stable; bounded so a board with
          * no WiFi still reaches mesh init eventually. */
-        quartz_wifi_sta_stable_wait(15000, 60000);
-        quartz_mesh_init();
+        /* v33: mesh init ONLY on genuine 15s stability. The old code
+         * ignored the return and fired esp_now_init() at the 60s cap
+         * mid-flap — the exact-+60s coex wedge (run->init with
+         * Coexist: Wi-Fi connect fail). Retry after 30s instead. */
+        if (quartz_wifi_sta_stable_wait(15000, 60000)) {
+            quartz_mesh_init();
+        } else {
+            ESP_LOGW(TAG, "Mesh deferred — no stable association within 60s (v33 gate), retrying in 30s");
+            vTaskDelay(pdMS_TO_TICKS(30000));
+            if (quartz_wifi_is_connected()) {
+                quartz_mesh_init();
+            }
+        }
         quartz_mesh_update_caps(QZ_CAP_IS_MINING |
                                 (quartz_wifi_is_connected() ? QZ_CAP_HAS_WIFI : 0));
     }

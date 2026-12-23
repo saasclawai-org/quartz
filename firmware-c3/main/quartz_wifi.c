@@ -688,6 +688,12 @@ void quartz_wifi_scan_dump(void) {
 }
 
 static void start_captive_portal(void) {
+    /* v33: claim portal state and cancel any pending reconnect BEFORE the
+     * mode switch — closes the race where wifi_reconnect_cb fires with the
+     * stored (failing) creds mid-APSTA-transition (audit finding 3). */
+    g_wifi_state = QZ_WIFI_PORTAL_ACTIVE;
+    if (s_reconnect_timer && esp_timer_is_active(s_reconnect_timer))
+        esp_timer_stop(s_reconnect_timer);
     ESP_LOGI(TAG, "📱 Starting captive portal (no WiFi creds in NVS)");
 
     /* v077: camp the portal AP (and ESP-NOW) on the channel connected
@@ -792,6 +798,13 @@ void quartz_wifi_init(void) {
     /* WiFi init config */
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     esp_wifi_init(&cfg);
+
+    /* v33: RAM storage — the driver's own NVS writes were failing
+     * (wifi_nvs_set fail ret=4357) and churning the tiny 16KB partition
+     * shared with wallet/OTA/agent/creds (root cause of Qmed4's
+     * credential loss). The app persists SSID/pass itself in qz_wifi,
+     * so nothing is lost. */
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
 
     /* Register event handlers */
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL);
