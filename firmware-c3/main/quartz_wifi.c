@@ -799,6 +799,11 @@ void quartz_wifi_init(void) {
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     esp_wifi_init(&cfg);
 
+    /* v35: driver-verbose — raise the wifi driver's own log level so the
+     * connect-path scan failure (0 networks / reason 201 while the app
+     * scan sees 7 APs) prints per-channel results + abort reasons. */
+    esp_log_level_set("wifi", ESP_LOG_DEBUG);
+
     /* v33: RAM storage — the driver's own NVS writes were failing
      * (wifi_nvs_set fail ret=4357) and churning the tiny 16KB partition
      * shared with wallet/OTA/agent/creds (root cause of Qmed4's
