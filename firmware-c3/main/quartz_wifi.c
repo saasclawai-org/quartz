@@ -311,6 +311,17 @@ static void wifi_reconnect_cb(void *arg) {
         s_sta_idle = true;
         return;
     }
+    /* v36: SSID-filter dump — shows what the driver actually matches at
+     * connect time (discriminates hypothesis c: config wiped by stop). */
+    {
+        wifi_config_t cur = {0};
+        if (esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK)
+            ESP_LOGW(TAG, "v36 connect: SSID filter=\"%s\" (len %d)",
+                     (const char *)cur.sta.ssid,
+                     (int)strnlen((const char *)cur.sta.ssid, sizeof(cur.sta.ssid)));
+        else
+            ESP_LOGW(TAG, "v36 connect: esp_wifi_get_config FAILED (no STA config)");
+    }
     esp_wifi_connect();
 }
 
@@ -641,6 +652,19 @@ static uint8_t discover_portal_channel(void) {
                  esp_err_to_name(err));
     }
     esp_wifi_stop();
+    /* v36: re-apply the stored STA config — WIFI_STORAGE_RAM (v33) means
+     * esp_wifi_stop() wipes it, and every later esp_wifi_connect() then
+     * scans with an EMPTY SSID filter → reason 201 forever (the wedge). */
+    {
+        char ssid[33], pass[65];
+        if (load_wifi_creds(ssid, sizeof(ssid), pass, sizeof(pass))) {
+            wifi_config_t sta_cfg = {0};
+            strncpy((char *)sta_cfg.sta.ssid, ssid, sizeof(sta_cfg.sta.ssid));
+            strncpy((char *)sta_cfg.sta.password, pass, sizeof(sta_cfg.sta.password));
+            esp_wifi_set_mode(WIFI_MODE_APSTA);
+            esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
+        }
+    }
     if (best < 1 || best > 13) best = 6;
     return best;
 }

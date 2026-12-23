@@ -38,8 +38,8 @@ typedef int qz_err_t;
 
 
 #define QUARTZ_VERSION          1
-#define FW_VERSION_STRING      "v089.49-ota35"
-#define QZ_OTA_SELF_VERSION    35   /* v25: OTA version of THIS build — bump together with FW_VERSION_STRING */
+#define FW_VERSION_STRING      "v089.50-ota36"
+#define QZ_OTA_SELF_VERSION    36   /* v25: OTA version of THIS build — bump together with FW_VERSION_STRING */
 #define QUARTZ_BLOCK_TIME_SEC   120
 #define QUARTZ_DIFFICULTY_BITS  20      /* starting difficulty */
 #define QUARTZ_RETARGET_PERIOD  144     /* blocks between retargets */

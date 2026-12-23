@@ -211,6 +211,17 @@ static esp_timer_handle_t s_reconnect_timer = NULL;
 static void wifi_reconnect_cb(void *arg) {
     if (g_wifi_state == QZ_WIFI_PORTAL_ACTIVE) return;
     if (g_wifi_state == QZ_WIFI_CONNECTED) return;  /* timer fired post-connect: no-op */
+    /* v36: SSID-filter dump — shows what the driver actually matches at
+     * connect time (discriminates the config-wiped hypothesis). */
+    {
+        wifi_config_t cur = {0};
+        if (esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK)
+            ESP_LOGW(TAG, "v36 connect: SSID filter=\"%s\" (len %d)",
+                     (const char *)cur.sta.ssid,
+                     (int)strnlen((const char *)cur.sta.ssid, sizeof(cur.sta.ssid)));
+        else
+            ESP_LOGW(TAG, "v36 connect: esp_wifi_get_config FAILED (no STA config)");
+    }
     esp_wifi_connect();
 }
 
