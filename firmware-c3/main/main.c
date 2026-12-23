@@ -232,7 +232,7 @@ static void poll_buttons(void) {
 static volatile bool s_mining = false;
 /* mining stats now in quartz.c */
 static uint32_t s_start_time = 0;
-static uint32_t s_hash_count = 0;
+volatile uint32_t g_hash_count = 0;   /* v22: non-static — OTA self-confirm fallback reads it */
 static uint32_t s_blocks_found = 0;
 
 #ifdef ESP_PLATFORM
@@ -1163,7 +1163,7 @@ static void mining_task(void *pvParameters) {
     /* Mining loop */
     s_mining = true;
     s_start_time = esp_timer_get_time() / 1000000;
-    s_hash_count = 0;
+    g_hash_count = 0;
 
     ESP_LOGI(TAG, "Mining started!");
 
@@ -1262,7 +1262,7 @@ static void mining_task(void *pvParameters) {
 
         crystal_hash_v2(header, nonce, hash, scratchpad, true);
 
-        s_hash_count++;
+        g_hash_count++;
 
         /* Check difficulty target (simple: top N bits zero) */
         if (have_work) {
@@ -1332,9 +1332,13 @@ static void mining_task(void *pvParameters) {
         }
 
         /* Update display (only on mining screen) */
-        if (s_hash_count % 56 == 0) {
+        if (g_hash_count % 56 == 0) {
+            /* v32: yield every print interval — the C3 is single-core and the
+             * miner at priority 5 was starving IDLE/WiFi (task_wdt dumps, the
+             * 'Haven't connected' radio wedge). ~0.6% hashrate cost. */
+            vTaskDelay(1);
             uint32_t uptime = (esp_timer_get_time() / 1000000) - s_start_time;
-            uint32_t hps = (uptime > 0) ? (s_hash_count / uptime) : 0;
+            uint32_t hps = (uptime > 0) ? (g_hash_count / uptime) : 0;
             g_last_hps = hps;
             {   /* v079: pay-to-trigger watch (idle unless a request is active) */
                 static bool s_pay_inited = false;
@@ -1347,12 +1351,12 @@ static void mining_task(void *pvParameters) {
                 }
             }
             ESP_LOGI(TAG, "Mining... %lu H/s, %lu total, nonce %llu [%s]",
-                     hps, s_hash_count, nonce, FW_VERSION_STRING);
+                     hps, g_hash_count, nonce, FW_VERSION_STRING);
 
 #ifdef QUARTZ_HAS_DISPLAY
             if (quartz_display_get_screen() == QZ_SCREEN_MINING) {
                 quartz_display_mining_stats(
-                    s_hash_count,
+                    g_hash_count,
                     hps,
                     s_blocks_found,
                     uptime,
@@ -1363,7 +1367,7 @@ static void mining_task(void *pvParameters) {
 
             /* Update BLE stats for phone app */
             if (ble_on) {
-                quartz_ble_update_stats(s_hash_count, hps, s_blocks_found, uptime);
+                quartz_ble_update_stats(g_hash_count, hps, s_blocks_found, uptime);
             }
 
             /* v076: mesh serving + maintenance run regardless of BLE —
@@ -1433,7 +1437,7 @@ static void mining_task(void *pvParameters) {
 #endif
 
         /* Yield to other tasks (BLE, WiFi, LoRa) */
-        if (s_hash_count % 100 == 0) {
+        if (g_hash_count % 100 == 0) {
             vTaskDelay(pdMS_TO_TICKS(10));
         }
     }

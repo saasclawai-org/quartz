@@ -298,6 +298,22 @@ static void wifi_fail_ble_task(void *arg) {
     vTaskDelete(NULL);
 }
 
+/* v32: exponential backoff reconnect — one-shot esp_timer instead of blocking
+ * the event task for 1s+ per disconnect, and never calling esp_wifi_connect()
+ * back-to-back. Backoff 1s→2s→4s→8s→16s→30s (cap), reset naturally by
+ * s_consec_fails=0 on GOT_IP. */
+static esp_timer_handle_t s_reconnect_timer = NULL;
+
+static void wifi_reconnect_cb(void *arg) {
+    if (g_wifi_state == QZ_WIFI_PORTAL_ACTIVE) return;
+    if (g_wifi_state == QZ_WIFI_CONNECTED) return;  /* timer fired post-connect: no-op */
+    if (s_scan_hold) {                              /* v089.25: forced idle for meshscan */
+        s_sta_idle = true;
+        return;
+    }
+    esp_wifi_connect();
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t base,
                                 int32_t id, void *data) {
     if (base == WIFI_EVENT) {
@@ -334,12 +350,23 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
             }
             s_got_ip = false;
             g_wifi_state = QZ_WIFI_CONNECTING;
-            vTaskDelay(pdMS_TO_TICKS(1000));
-            if (s_scan_hold) {          /* v089.25: hold set mid-delay */
-                s_sta_idle = true;
-                break;
+            /* v32: schedule reconnect on the backoff timer — the event task
+             * stays free (the old blocking vTaskDelay(1s) here stalled every
+             * other WiFi/IP event while we slept). */
+            if (!s_reconnect_timer) {
+                esp_timer_create_args_t targs = {
+                    .callback = wifi_reconnect_cb,
+                    .name = "qz_wifi_recon",
+                };
+                if (esp_timer_create(&targs, &s_reconnect_timer) != ESP_OK)
+                    s_reconnect_timer = NULL;
             }
-            esp_wifi_connect();
+            if (s_reconnect_timer && !esp_timer_is_active(s_reconnect_timer)) {
+                int shift = s_consec_fails > 5 ? 5 : s_consec_fails;
+                int64_t delay_us = (int64_t)1000000 << shift;
+                if (delay_us > 30000000) delay_us = 30000000;
+                esp_timer_start_once(s_reconnect_timer, delay_us);
+            }
             break;
         }
         case WIFI_EVENT_AP_STACONNECTED: {

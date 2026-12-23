@@ -28,6 +28,7 @@
 
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_http_client.h"
 #include <fcntl.h>
 #include <sys/select.h>
 #include <errno.h>
@@ -57,10 +58,14 @@ static const char *TAG = "QZ.OTA";
 /* Tunables */
 #define OTA_MANIFEST_PATH   "/api/v1/ota/manifest"
 #define OTA_BIN_PATH_PREFIX "/api/v1/ota/bins/"
+#define OTA_IPFS_GW_HOST   "ipfs.quartzchain.net"  /* v24: gateway-first bins fetch */
+#define OTA_IPFS_GW_PORT   80
+/* v28: release stamp folded into FW_VERSION_STRING ("v089.42-ota28") — ota-release.py verifies the combined string in every bin */
 #define OTA_POLLS_BETWEEN_CHECKS   20   /* work polls (~28s each) */
 #define OTA_RECHECK_INTERVAL_S     30   /* v15: time-based floor on re-checks */
 #define OTA_BOOT_CHECK_TIMEOUT_S   120  /* wait this long for WiFi on boot */
 #define OTA_CONFIRM_POLLS          5    /* consecutive work polls to confirm */
+#define OTA_CONFIRM_MINING_CYCLES  10   /* v22 fallback: ~5 min of live hash progress */
 #define OTA_MANIFEST_MAX           2048
 #define OTA_HTTP_TIMEOUT_S         10
 #define OTA_CONNECT_TIMEOUT_S      8    /* v17: bounded non-blocking connect */
@@ -76,6 +81,9 @@ static const char *TAG = "QZ.OTA";
 /* State */
 static volatile uint32_t s_work_polls = 0;      /* successful fetch count */
 static volatile uint8_t  s_confirm_streak = 0;  /* consecutive successes  */
+static uint32_t s_last_hash_count = 0;          /* v22: mining-health fallback trackers */
+static uint8_t  s_mining_ok_cycles = 0;
+extern volatile uint32_t g_hash_count;
 static char             s_dns_host[64] = {0};   /* last-good OTA DNS cache */
 static uint32_t         s_dns_ip   = 0;
 static bool             s_dns_valid = false;
@@ -155,9 +163,7 @@ static bool hex_to_bytes(const char *hex, uint8_t *out, size_t out_len) {
 /* but streaming-capable — a 1.6MB bin must never be buffered whole)   */
 /* ------------------------------------------------------------------ */
 
-static int ota_connect(const char *path) {
-    const char *host = quartz_wifi_node_host();
-    int port = quartz_wifi_node_port();
+static int ota_connect(const char *host, int port, const char *path) {
 
     /* 2026-12-20: DNS on home networks is flaky (observed live — boards
      * mine fine but OTA's per-request gethostbyname intermittently fails,
@@ -297,6 +303,7 @@ static int ota_read_headers(int sock, int *status, long *content_len) {
 struct ota_manifest {
     uint32_t ota_version;
     char     file[80];
+    char     cid[80];      /* v24: IPFS CID — gateway-first bins fetch */
     char     sha256_hex[65];
     uint32_t size;
 };
@@ -330,7 +337,8 @@ static bool ota_fetch_manifest(struct ota_manifest *m,
     char resp[OTA_MANIFEST_MAX];
     memset(resp, 0, sizeof(resp));
 
-    int sock = ota_connect(OTA_MANIFEST_PATH);
+    int sock = ota_connect(quartz_wifi_node_host(), quartz_wifi_node_port(),
+                           OTA_MANIFEST_PATH);
     if (sock < 0) {
         ESP_LOGW(TAG, "manifest: connect failed");
         return false;
@@ -383,6 +391,8 @@ static bool ota_fetch_manifest(struct ota_manifest *m,
     memcpy(span, obj, span_len);
     span[span_len] = '\0';
 
+    m->cid[0] = '\0';
+    json_find_string(span, "cid", m->cid, sizeof(m->cid));   /* v24: optional */
     if (!json_find_string(span, "file", m->file, sizeof(m->file)) ||
         !json_find_string(span, "sha256", m->sha256_hex, sizeof(m->sha256_hex)) ||
         !json_find_uint(span, "size", &m->size)) {
@@ -436,9 +446,46 @@ static bool ota_fetch_manifest(struct ota_manifest *m,
 /* Bin download → inactive slot (stream + incremental sha256)          */
 /* ------------------------------------------------------------------ */
 
+/* v29: esp_http_client open + headers. Returns true with *client set when
+ * HTTP 200; caller owns *client on success. */
+static bool ota_http_open(const char *url, esp_http_client_handle_t *out_client,
+                          long *clen) {
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .timeout_ms = OTA_BIN_TIMEOUT_S * 1000,
+        .buffer_size = OTA_CHUNK,
+        .buffer_size_tx = 1024,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c) return false;
+    if (esp_http_client_open(c, 0) != ESP_OK) {
+        esp_http_client_cleanup(c);
+        return false;
+    }
+    esp_http_client_fetch_headers(c);
+    int status = esp_http_client_get_status_code(c);
+    *clen = (long)esp_http_client_get_content_length(c);
+    if (status != 200) {
+        ESP_LOGW(TAG, "bin fetch: HTTP %d", status);
+        esp_http_client_cleanup(c);
+        return false;
+    }
+    *out_client = c;
+    return true;
+}
+
 static bool ota_flash_bin(const struct ota_manifest *m) {
-    char path[160];
-    snprintf(path, sizeof(path), "%s%s", OTA_BIN_PATH_PREFIX, m->file);
+    char url[256];
+    const char *nhost = quartz_wifi_node_host();
+    int nport = quartz_wifi_node_port();
+    int use_gw = 0;
+    if (m->cid[0]) {                       /* v24: gateway-first */
+        snprintf(url, sizeof(url), "http://%s/ipfs/%s", OTA_IPFS_GW_HOST, m->cid);
+        use_gw = 1;
+    } else {
+        snprintf(url, sizeof(url), "http://%s:%d%s%s", nhost, nport,
+                 OTA_BIN_PATH_PREFIX, m->file);
+    }
 
     const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
     if (!target) {
@@ -451,26 +498,32 @@ static bool ota_flash_bin(const struct ota_manifest *m) {
         return false;
     }
 
-    int sock = ota_connect(path);
-    if (sock < 0) {
-        ESP_LOGW(TAG, "bin fetch: connect failed");
-        return false;
-    }
-    /* bigger timeout for the body */
-    struct timeval tv = {.tv_sec = OTA_BIN_TIMEOUT_S, .tv_usec = 0};
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-
-    int status = 0;
+    /* v29: esp_http_client streaming — replaces the hand-rolled raw-socket
+     * client whose header/body split mis-parsed under TCP segmentation
+     * (RSTs, stalls, corrupt payloads — 2026-12-22). Gateway first
+     * (content-addressed), node fallback; incremental sha256 + esp_ota
+     * streaming kept. */
+    esp_http_client_handle_t client = NULL;
     long clen = 0;
-    if (ota_read_headers(sock, &status, &clen) != 0) {
-        ESP_LOGW(TAG, "bin fetch: bad HTTP response");
-        close(sock);
-        return false;
+    if (use_gw) {
+        ESP_LOGI(TAG, "bin fetch via IPFS gateway");
+        if (!ota_http_open(url, &client, &clen)) {
+            ESP_LOGW(TAG, "bin fetch: gateway failed — falling back to node");
+            use_gw = 0;
+        }
     }
-    if ((uint32_t)clen != m->size) {
+    if (!client) {
+        snprintf(url, sizeof(url), "http://%s:%d%s%s", nhost, nport,
+                 OTA_BIN_PATH_PREFIX, m->file);
+        if (!ota_http_open(url, &client, &clen)) {
+            ESP_LOGW(TAG, "bin fetch: connect failed");
+            return false;
+        }
+    }
+    if (clen != (long)m->size) {
         ESP_LOGE(TAG, "bin fetch: Content-Length %ld != manifest %u",
                  clen, (unsigned)m->size);
-        close(sock);
+        esp_http_client_cleanup(client);
         return false;
     }
 
@@ -481,7 +534,7 @@ static bool ota_flash_bin(const struct ota_manifest *m) {
     esp_err_t err = esp_ota_begin(target, (size_t)m->size, &ota);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_ota_begin failed: %s", esp_err_to_name(err));
-        close(sock);
+        esp_http_client_cleanup(client);
         return false;
     }
 
@@ -490,7 +543,7 @@ static bool ota_flash_bin(const struct ota_manifest *m) {
     if (mbedtls_sha256_starts(&sha, 0) != 0) {
         ESP_LOGE(TAG, "sha256 init failed");
         esp_ota_abort(ota);
-        close(sock);
+        esp_http_client_cleanup(client);
         return false;
     }
 
@@ -498,9 +551,7 @@ static bool ota_flash_bin(const struct ota_manifest *m) {
     long received = 0;
     bool ok = true;
     while (received < clen) {
-        int want = (clen - received > (long)sizeof(chunk))
-                       ? (int)sizeof(chunk) : (int)(clen - received);
-        int n = recv(sock, chunk, (size_t)want, 0);
+        int n = esp_http_client_read(client, (char *)chunk, (int)sizeof(chunk));
         if (n <= 0) {
             ESP_LOGE(TAG, "bin fetch: short body at %ld/%ld", received, clen);
             ok = false;
@@ -519,7 +570,7 @@ static bool ota_flash_bin(const struct ota_manifest *m) {
         }
         received += n;
     }
-    close(sock);
+    esp_http_client_cleanup(client);
 
     if (!ok) {
         esp_ota_abort(ota);
@@ -594,6 +645,23 @@ static void ota_try_confirm(void) {
         return;   /* already valid / flashed over USB */
     }
 
+    /* v22: mining-health fallback. The work-poll streak never fires on some
+     * boards (Qtt5: mining + landing blocks, streak stayed 0 — pending-verify
+     * then blocks esp_ota_begin forever). Hash progress is ground truth:
+     * 10 consecutive OTA cycles (~5 min) with hashes advancing = the image
+     * is alive and earning; confirm it. */
+    if (g_hash_count != s_last_hash_count) {
+        s_last_hash_count = g_hash_count;
+        if (s_mining_ok_cycles < OTA_CONFIRM_MINING_CYCLES) s_mining_ok_cycles++;
+        if (s_mining_ok_cycles >= OTA_CONFIRM_MINING_CYCLES) {
+            s_confirm_streak = OTA_CONFIRM_POLLS;   /* reuse the confirm path */
+            ESP_LOGW(TAG, "mining-health fallback: hashes advancing (%d cycles)",
+                     s_mining_ok_cycles);
+        }
+    } else {
+        s_mining_ok_cycles = 0;   /* hashes frozen — image may be wedged */
+    }
+
     if (s_confirm_streak >= OTA_CONFIRM_POLLS) {
         esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
         if (err == ESP_OK) {
@@ -648,6 +716,18 @@ static void ota_check(void) {
     if (m.ota_version <= floor) {
         ESP_LOGI(TAG, "no update: manifest v%u <= floor v%u",
                  (unsigned)m.ota_version, (unsigned)floor);
+        s_ota_in_progress = false;
+        return;
+    }
+    /* v25: self-version gate — the running binary KNOWS its own OTA version.
+     * The floor/NVS path can't save a board whose confirm counter never
+     * fires (Qtt5: polls=0 + fallback counter resets every re-flash reboot —
+     * the boot check re-flashed the same version every ~150s, rebooting
+     * before any confirm window could complete). The image itself is the
+     * ground truth: manifest v <= self v = already running it. */
+    if (m.ota_version <= QZ_OTA_SELF_VERSION) {
+        ESP_LOGI(TAG, "no update: running image is self-version v%u (%s)",
+                 (unsigned)QZ_OTA_SELF_VERSION, FW_VERSION_STRING);
         s_ota_in_progress = false;
         return;
     }

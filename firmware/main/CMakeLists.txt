@@ -30,7 +30,7 @@ idf_component_register(
         "ed25519-lib/verify.c"
         "ed25519-lib/sha512_mbedtls.c"
     INCLUDE_DIRS "." "ed25519-lib"
-    REQUIRES mbedtls fatfs nvs_flash esp_driver_spi esp_timer esp_event esp_wifi bt esp_adc efuse driver app_update esp_partition
+    REQUIRES mbedtls fatfs nvs_flash esp_driver_spi esp_timer esp_event esp_wifi bt esp_adc efuse driver app_update esp_partition esp_http_client
 )
 
 # Per-target display driver:
