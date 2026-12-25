@@ -573,14 +573,20 @@ static void console_task(void *pvParameters) {
             /* v089.21: direct set — 'wifi <ssid> <password>'. One command
              * replaces the wipe→portal→retype dance for typo fixes.
              * Password may not contain spaces (rare for WPA2). */
-            const char *ssid = line + 5;
             const char *sp = strchr(line + 5, ' ');
-            size_t ssid_len = (size_t)(sp - ssid);
+            size_t ssid_len = (size_t)(sp - (line + 5));
             const char *pass = sp + 1;
             size_t pass_len = strlen(pass);
             if (ssid_len == 0 || ssid_len > 32 || pass_len < 8 || pass_len > 63) {
                 ESP_LOGE(TAG, "Usage: wifi <ssid> <password>  (ssid 1-32 chars, password 8-63 chars, no spaces in password)");
             } else {
+                /* v38 BUGFIX: ssid pointed into the line buffer without a NUL
+                 * terminator at the space — save_creds_serial wrote the whole
+                 * rest-of-line ("<ssid> <pass>") as the SSID. This was the
+                 * live corruption source behind Qmed4's concatenated store. */
+                char ssid[33];
+                memcpy(ssid, line + 5, ssid_len);
+                ssid[ssid_len] = '\0';
                 quartz_wifi_save_creds_serial(ssid, pass);
                 ESP_LOGI(TAG, "Saved — rebooting to join \"%.*s\"...",
                          (int)ssid_len, ssid);

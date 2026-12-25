@@ -112,20 +112,46 @@ static bool load_wifi_creds(char *ssid, size_t ssid_len, char *pass, size_t pass
 
     if (e1 != ESP_OK || e2 != ESP_OK || ssid[0] == '\0') return false;
 
-    /* v37: repair the ssid+pass concatenation corruption (v36 receipt:
-     * stored ssid = "OnNetworks53 33539784" — an older firmware's CLI
-     * wrote both into the ssid key; the driver then scanned reason 201
-     * forever). If the stored SSID ends with " <pass>", split it and
-     * persist the repair. */
+    /* v38: trim trailing whitespace/CR — serial-era writers could leave
+     * line-ending residue that defeats the tail-match below. */
     size_t slen = strnlen(ssid, ssid_len);
     size_t plen = strnlen(pass, pass_len);
-    if (plen > 0 && slen > plen + 1 &&
-        strncmp(ssid + slen - plen, pass, plen) == 0 &&
-        ssid[slen - plen - 1] == ' ') {
-        ssid[slen - plen - 1] = '\0';
+    while (slen > 0 && (ssid[slen-1]==' '||ssid[slen-1]=='\r'||ssid[slen-1]=='\n'||ssid[slen-1]=='\t')) ssid[--slen]='\0';
+    while (plen > 0 && (pass[plen-1]==' '||pass[plen-1]=='\r'||pass[plen-1]=='\n'||pass[plen-1]=='\t')) pass[--plen]='\0';
+
+    /* v37/v38: repair the ssid+pass concatenation corruption (v36 receipt:
+     * stored ssid = "OnNetworks53 33539784" — an older firmware's CLI
+     * wrote both into the ssid key; the driver then scanned reason 201
+     * forever). v37's tail==pass match never fired on Qmed4, so v38 adds
+     * a structural fallback: SSID contains a space + pass key is empty →
+     * split at the LAST space (passwords have no spaces by our CLI rule).
+     * Also dump the raw store whenever a space-carrying SSID fails the
+     * exact match, so the next serial capture settles it either way. */
+    bool split_done = false;
+    const char *lastsp = strrchr(ssid, ' ');
+    if (plen > 0 && lastsp && (size_t)(lastsp - ssid) > 0 &&
+        strlen(lastsp + 1) == plen && strcmp(lastsp + 1, pass) == 0) {
+        *(char *)lastsp = '\0';
         save_wifi_creds(ssid, pass);
+        split_done = true;
         ESP_LOGW(TAG, "v37: repaired concatenated SSID store — ssid now \"%s\", pass kept (%d chars)",
                  ssid, (int)plen);
+    } else if (plen == 0 && lastsp && (lastsp - ssid) >= 1 &&
+               strlen(lastsp + 1) >= 8 && strlen(lastsp + 1) <= 63) {
+        /* pass key empty/mismatched — tail after last space IS the password */
+        strncpy(pass, lastsp + 1, pass_len - 1);
+        pass[pass_len - 1] = '\0';
+        *(char *)lastsp = '\0';
+        slen = strlen(ssid);
+        plen = strlen(pass);
+        save_wifi_creds(ssid, pass);
+        split_done = true;
+        ESP_LOGW(TAG, "v38: repaired concatenated SSID store (empty pass key) — ssid \"%s\", pass %d chars",
+                 ssid, (int)plen);
+    }
+    if (!split_done && strchr(ssid, ' ')) {
+        ESP_LOGW(TAG, "v38: store has space-carrying ssid (len %d, tail-vs-pass checked) pass_len=%d — NOT auto-split",
+                 (int)slen, (int)plen);
     }
     return true;
 }
