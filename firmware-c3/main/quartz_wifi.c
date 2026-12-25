@@ -158,10 +158,28 @@ static bool load_wifi_creds(char *ssid, size_t ssid_len, char *pass, size_t pass
 
 static void save_wifi_creds(const char *ssid, const char *pass) {
     nvs_handle_t h;
-    if (nvs_open(WIFI_NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_str(h, WIFI_KEY_SSID, ssid);
-    nvs_set_str(h, WIFI_KEY_PASS, pass);
-    nvs_commit(h);
+    /* v39: loud NVS failure logging — Qtt5's silent write failure cost an
+     * evening of guessing (20:37 UTC 2026-12-25 back-to-back test: save
+     * then immediate load showed none stored). Every error now announces
+     * itself with the esp_err code. */
+    esp_err_t e = nvs_open(WIFI_NVS_NS, NVS_READWRITE, &h);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "v39: wifi cred save FAILED: nvs_open(%s) = %s",
+                 WIFI_NVS_NS, esp_err_to_name(e));
+        return;
+    }
+    e = nvs_set_str(h, WIFI_KEY_SSID, ssid);
+    if (e != ESP_OK)
+        ESP_LOGE(TAG, "v39: wifi cred save FAILED: nvs_set_str(ssid) = %s", esp_err_to_name(e));
+    esp_err_t e2 = nvs_set_str(h, WIFI_KEY_PASS, pass);
+    if (e2 != ESP_OK)
+        ESP_LOGE(TAG, "v39: wifi cred save FAILED: nvs_set_str(pass) = %s", esp_err_to_name(e2));
+    e = nvs_commit(h);
+    if (e != ESP_OK)
+        ESP_LOGE(TAG, "v39: wifi cred save FAILED: nvs_commit = %s", esp_err_to_name(e));
+    if (e == ESP_OK && e2 == ESP_OK)
+        ESP_LOGI(TAG, "v39: wifi creds committed to NVS (ssid %d chars, pass %d chars)",
+                 (int)strnlen(ssid, 33), (int)strnlen(pass, 65));
     nvs_close(h);
 }
 
