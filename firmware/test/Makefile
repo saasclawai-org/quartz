@@ -9,8 +9,8 @@ UNITY_SRC = unity/src/unity.c
 
 test: test_quartz_firmware
 
-test_quartz_firmware: test_quartz_firmware.c ../main/quartz_efuse_layout.c $(UNITY_SRC)
-	$(CC) $(CFLAGS) -o $@ $< ../main/quartz_efuse_layout.c $(UNITY_SRC) $(LDFLAGS)
+test_quartz_firmware: test_quartz_firmware.c ../main/quartz_efuse_layout.c ../main/quartz_msg_filter.c $(UNITY_SRC)
+	$(CC) $(CFLAGS) -o $@ $< ../main/quartz_efuse_layout.c ../main/quartz_msg_filter.c $(UNITY_SRC) $(LDFLAGS)
 	./$@
 
 $(UNITY_SRC):

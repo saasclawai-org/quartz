@@ -9,6 +9,7 @@
  */
 
 #include "unity.h"
+#include "quartz_msg_filter.h"   /* v090.2: CAL1 receipt display filter */
 
 /* ---- Stubs for ESP-IDF types (so we can compile on host) ---- */
 
@@ -626,6 +627,82 @@ static void test_scheme_names(void) {
     TEST_ASSERT_EQUAL_STRING("?", quartz_efuse_scheme_name(-1));
 }
 
+static bool msg_seen_cb_always_new(const char *txid) {
+    (void)txid;
+    return false;   /* nothing seen yet — every txid is new */
+}
+
+static bool msg_seen_cb_always_seen(const char *txid) {
+    (void)txid;
+    return true;
+}
+
+/* v090.2: CAL1 receipt display filter */
+static void test_msg_cal1_detection(void) {
+    TEST_ASSERT_TRUE(quartz_msg_is_cal1_receipt("CAL1\x01\x02\x03"));
+    TEST_ASSERT_TRUE(quartz_msg_is_cal1_receipt("CAL1"));
+    TEST_ASSERT_FALSE(quartz_msg_is_cal1_receipt("cal1xxx"));   /* magic is case-sensitive */
+    TEST_ASSERT_FALSE(quartz_msg_is_cal1_receipt("MAIL hello"));
+    TEST_ASSERT_FALSE(quartz_msg_is_cal1_receipt("CAL"));
+    TEST_ASSERT_FALSE(quartz_msg_is_cal1_receipt(""));
+    TEST_ASSERT_FALSE(quartz_msg_is_cal1_receipt(NULL));
+}
+
+/* Feed with a QIP-0001 receipt followed by a real message → poller
+ * must skip the receipt and return the real one. */
+static void test_msg_cal1_skipped_real_returned(void) {
+    const char *feed =
+        "{\"messages\":["
+        "{\"txid\":\"aa11bb22cc33dd44ee55ff6600112233\",\"from\":\"CAL1O5NODE\",\"data_text\":\"CAL1O5fake_receipt_blob\",\"block\":100,\"confirmed\":\"true\"},"
+        "{\"txid\":\"0123456789abcdef0123456789abcdef\",\"from\":\"alice\",\"data_text\":\"hi from alice\",\"block\":101,\"confirmed\":\"true\"}]}";
+    char txid[17] = {0}, text[161] = {0};
+    const char *hit = quartz_msg_pick_displayable(strchr(feed, '{'), msg_seen_cb_always_new,
+                                                  txid, sizeof(txid), text, sizeof(text));
+    TEST_ASSERT_NOT_NULL(hit);
+    TEST_ASSERT_EQUAL_STRING("0123456789abcdef", txid);
+    TEST_ASSERT_EQUAL_STRING("hi from alice", text);
+    TEST_ASSERT_NOT_NULL(strstr(hit, "alice"));
+}
+
+/* Feed that is entirely CAL1 receipts → no new message. */
+static void test_msg_all_cal1_no_new_message(void) {
+    const char *feed =
+        "{\"messages\":["
+        "{\"txid\":\"11111111111111111111111111111111\",\"data_text\":\"CAL1O5receipt_one\"},"
+        "{\"txid\":\"22222222222222222222222222222222\",\"data_text\":\"CAL1O5receipt_two\"}]}";
+    char txid[17] = {0}, text[161] = {0};
+    const char *hit = quartz_msg_pick_displayable(strchr(feed, '{'), msg_seen_cb_always_new,
+                                                  txid, sizeof(txid), text, sizeof(text));
+    TEST_ASSERT_NULL(hit);
+}
+
+/* Real message already seen + fresh CAL1 receipt → nothing displayable. */
+static void test_msg_seen_txid_and_receipt_no_new_message(void) {
+    const char *feed =
+        "{\"messages\":["
+        "{\"txid\":\"33333333333333333333333333333333\",\"data_text\":\"CAL1O5receipt\"},"
+        "{\"txid\":\"44444444444444444444444444444444\",\"data_text\":\"already read\"}]}";
+    char txid[17] = {0}, text[161] = {0};
+    const char *hit = quartz_msg_pick_displayable(strchr(feed, '{'), msg_seen_cb_always_seen,
+                                                  txid, sizeof(txid), text, sizeof(text));
+    TEST_ASSERT_NULL(hit);
+}
+
+/* Receipt before AND after the real message → real one still found. */
+static void test_msg_cal1_around_real_message(void) {
+    const char *feed =
+        "{\"messages\":["
+        "{\"txid\":\"55555555555555555555555555555555\",\"data_text\":\"CAL1O5r1\"},"
+        "{\"txid\":\"66666666666666666666666666666666\",\"data_text\":\"real msg\"},"
+        "{\"txid\":\"77777777777777777777777777777777\",\"data_text\":\"CAL1O5r2\"}]}";
+    char txid[17] = {0}, text[161] = {0};
+    const char *hit = quartz_msg_pick_displayable(strchr(feed, '{'), msg_seen_cb_always_new,
+                                                  txid, sizeof(txid), text, sizeof(text));
+    TEST_ASSERT_NOT_NULL(hit);
+    TEST_ASSERT_EQUAL_STRING("6666666666666666", txid);
+    TEST_ASSERT_EQUAL_STRING("real msg", text);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -668,6 +745,13 @@ int main(void) {
     RUN_TEST(test_layout_none_pack_unpack_roundtrip);
     RUN_TEST(test_legacy_detection);
     RUN_TEST(test_scheme_names);
+
+    /* v090.2: CAL1 receipt display filter */
+    RUN_TEST(test_msg_cal1_detection);
+    RUN_TEST(test_msg_cal1_skipped_real_returned);
+    RUN_TEST(test_msg_all_cal1_no_new_message);
+    RUN_TEST(test_msg_seen_txid_and_receipt_no_new_message);
+    RUN_TEST(test_msg_cal1_around_real_message);
 
     return UNITY_END();
 }

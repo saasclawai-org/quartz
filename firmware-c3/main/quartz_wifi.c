@@ -16,6 +16,7 @@
 #include "quartz_ble.h"     /* v089.24: smart re-advertise on repeated WiFi failure */
 #include "quartz_wallet.h" /* v089.24: confirmed-wallet gate for auto-advertise */
 #include "quartz_ota.h"   /* v090: work-poll hooks feed the OTA scheduler */
+#include "quartz_msg_filter.h"   /* v090.2: CAL1 receipt display filter */
 #include <string.h>
 #include <stdio.h>
 
@@ -1256,45 +1257,36 @@ int quartz_messages_get_latest(qz_message_t *msg) {
      * txid hasn't been processed — the endpoint re-serves the same
      * messages on every poll (broadcast feed, no delivery tracking).
      * Pending messages carry full-length txids, confirmed ones 16-hex
-     * truncations — normalize to 16 for the dedup key. */
-    char *scan = strchr(p, '{');
-    while (scan) {
-        char txid_raw[80] = {0};
-        char txid[17] = {0};
-        char text[161] = {0};
+     * truncations — normalize to 16 for the dedup key.
+     * v090.2: QIP-0001 'CAL1' calibration receipts are skipped by the
+     * pure-logic filter (never marked seen, never displayed). */
+    char txid[17] = {0};
+    char text[161] = {0};
+    const char *hit = quartz_msg_pick_displayable(strchr(p, '{'), msg_txid_seen,
+                                                  txid, sizeof(txid),
+                                                  text, sizeof(text));
+    if (!hit) return -5;   /* no new messages — all seen / receipts only */
 
-        json_find_string(scan, "txid", txid_raw, sizeof(txid_raw));
-        json_find_string(scan, "data_text", text, sizeof(text));
+    memset(msg, 0, sizeof(*msg));
+    msg_txid_mark(txid);
 
-        strncpy(txid, txid_raw, 16);
+    json_find_string(hit, "from", msg->from, sizeof(msg->from));
+    json_find_string(hit, "data_text", msg->text, sizeof(msg->text));
 
-        if (text[0] != '\0' && txid[0] != '\0' && !msg_txid_seen(txid)) {
-            memset(msg, 0, sizeof(*msg));
-            msg_txid_mark(txid);
+    int bh = 0;
+    json_find_int(hit, "block", &bh);
+    msg->block_height = bh;
 
-            json_find_string(scan, "from", msg->from, sizeof(msg->from));
-            json_find_string(scan, "data_text", msg->text, sizeof(msg->text));
-
-            int bh = 0;
-            json_find_int(scan, "block", &bh);
-            msg->block_height = bh;
-
-            /* Check for confirmed field */
-            char conf[16];
-            if (json_find_string(scan, "confirmed", conf, sizeof(conf))) {
-                msg->confirmed = (strcmp(conf, "true") == 0);
-            } else {
-                msg->confirmed = (bh > 0);
-            }
-
-            ESP_LOGI(TAG, "Got message: from=%s text='%.40s'", msg->from, msg->text);
-            return 0;
-        }
-
-        scan = strchr(scan + 1, '{');
+    /* Check for confirmed field */
+    char conf[16];
+    if (json_find_string(hit, "confirmed", conf, sizeof(conf))) {
+        msg->confirmed = (strcmp(conf, "true") == 0);
+    } else {
+        msg->confirmed = (bh > 0);
     }
 
-    return -5;   /* no new messages — all seen */
+    ESP_LOGI(TAG, "Got message: from=%s text='%.40s'", msg->from, msg->text);
+    return 0;
 }
 
 int quartz_messages_send(const char *from, const char *to, const char *text) {
