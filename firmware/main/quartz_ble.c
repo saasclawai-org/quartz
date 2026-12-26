@@ -151,6 +151,20 @@ static uint8_t s_node_uuid128[16] = {
     0x00, 0x10, 0x00, 0x00, 0x0E, 0x0A, 0x00, 0x00
 };
 
+
+/* v090.1: eFuse status char UUID: 00000A0F-... (read-only JSON — scheme,
+ * provisioned state, layout, key purpose, write-protect; verify WITHOUT
+ * esptool) */
+static uint8_t s_efuse_status_uuid128[16] = {
+    0xFB, 0x34, 0x9B, 0x5F, 0x80, 0x00, 0x00, 0x80,
+    0x00, 0x10, 0x00, 0x00, 0x0F, 0x0A, 0x00, 0x00
+};
+
+/* v090.1: eFuse status JSON — set at boot from supply-chain init,
+ * refreshed on read (relay-status pattern) */
+static char s_efuse_status_json[256] = "{\"v\":1}";
+static uint16_t s_efuse_status_handle = 0;
+
 /* v086: BLE payloads must fit 31 bytes. The old scan-rsp (name 14 +
  * UUID 18 + conn-int 6 = 38 B) NEVER fit — config_adv_data failed, the
  * completion event never fired, and advertising never started on ANY
@@ -227,6 +241,9 @@ enum {
     /* v089.23: node endpoint — APPEND-ONLY (handle-shift lesson) */
     QUARTZ_IDX_NODE_CHAR,
     QUARTZ_IDX_NODE_VAL,
+    /* v090.1: eFuse status — APPEND-ONLY (handle-shift lesson) */
+    QUARTZ_IDX_EFUSE_STATUS_CHAR,
+    QUARTZ_IDX_EFUSE_STATUS_VAL,
     QUARTZ_IDX_NB,
 };
 
@@ -411,6 +428,16 @@ static esp_gatts_attr_db_t s_attr_db[QUARTZ_IDX_NB] = {
         {ESP_GATT_AUTO_RSP},
         {ESP_UUID_LEN_128, s_node_uuid128, ESP_GATT_PERM_READ | ESP_GATT_PERM_WRITE_ENCRYPTED,
          64, 0, NULL}
+    },    /* v090.1: eFuse status — read-only JSON, refreshed on read */
+    [QUARTZ_IDX_EFUSE_STATUS_CHAR] = {
+        {ESP_GATT_AUTO_RSP},
+        {ESP_UUID_LEN_16, (uint8_t*)&s_char_decl_uuid16, ESP_GATT_PERM_READ,
+         sizeof(uint8_t), sizeof(uint8_t), (uint8_t*)&s_props_read}
+    },
+    [QUARTZ_IDX_EFUSE_STATUS_VAL] = {
+        {ESP_GATT_AUTO_RSP},
+        {ESP_UUID_LEN_128, s_efuse_status_uuid128, ESP_GATT_PERM_READ,
+         sizeof(s_efuse_status_json), sizeof(s_efuse_status_json), (uint8_t*)s_efuse_status_json}
     },
 };
 
@@ -496,6 +523,7 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
             s_reboot_handle = param->add_attr_tab.handles[QUARTZ_IDX_REBOOT_VAL];
             s_relay_status_handle = param->add_attr_tab.handles[QUARTZ_IDX_RELAY_STATUS_VAL];
             s_relay_cmd_handle = param->add_attr_tab.handles[QUARTZ_IDX_RELAY_CMD_VAL];
+            s_efuse_status_handle = param->add_attr_tab.handles[QUARTZ_IDX_EFUSE_STATUS_VAL];
             if (esp_ble_gatts_start_service(param->add_attr_tab.handles[QUARTZ_IDX_SVC]) != ESP_OK)
                 ESP_LOGE(TAG, "GATT service start failed");
             /* v086: both payloads sized to fit 31 bytes — if these calls
@@ -570,6 +598,13 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
             quartz_pay_build_relay_json(s_relay_json, sizeof(s_relay_json));
             esp_ble_gatts_set_attr_value(s_relay_status_handle,
                 (uint16_t) strlen(s_relay_json), (uint8_t*) s_relay_json);
+        }
+        /* v090.1: eFuse status JSON snapshot (0A0F) — serve whatever boot
+         * provisioning recorded (set via quartz_ble_set_efuse_status). */
+        if (param->read.handle == s_efuse_status_handle) {
+            esp_ble_gatts_set_attr_value(s_efuse_status_handle,
+                (uint16_t) strlen(s_efuse_status_json),
+                (uint8_t*) s_efuse_status_json);
         }
         break;
 
@@ -932,3 +967,9 @@ void quartz_ble_unlock(const char *pin) {
 }
 
 #endif /* ESP_PLATFORM */
+
+/* v090.1: boot-time eFuse provisioning status for the GATT 0A0F char */
+void quartz_ble_set_efuse_status(const char *json) {
+    if (!json) return;
+    snprintf(s_efuse_status_json, sizeof(s_efuse_status_json), "%s", json);
+}

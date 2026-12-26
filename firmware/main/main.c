@@ -777,6 +777,19 @@ static void mining_task(void *pvParameters) {
              cert.chip_id[3], cert.chip_id[4], cert.chip_id[5],
              short_hash);
 
+    /* v090.1: eFuse provisioning status — serial + GATT (0A0F) visibility
+     * so the board can be verified WITHOUT esptool (scheme, layout,
+     * provisioned state, key purpose, write-protect). */
+    {
+        qz_efuse_status_t st;
+        if (quartz_efuse_get_status(&st) == QZ_OK) {
+            char efjson[256];
+            quartz_efuse_status_json(&st, efjson, sizeof(efjson));
+            ESP_LOGI(TAG, "eFuse status: %s", efjson);
+            quartz_ble_set_efuse_status(efjson);
+        }
+    }
+
     /* Initialize wallet */
     quartz_wallet_err_t werr = quartz_wallet_load();
     bool seed_needs_display = false;

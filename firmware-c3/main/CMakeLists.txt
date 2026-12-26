@@ -5,6 +5,7 @@ idf_component_register(
         "quartz_attest.c"
         "quartz_pool.c"
         "quartz_supply_chain.c"
+        "quartz_efuse_layout.c"
         "quartz_entropy.c"
         "quartz_storage.c"
         "quartz_wallet.c"

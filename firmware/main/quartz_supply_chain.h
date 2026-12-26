@@ -149,25 +149,75 @@ qz_err_t quartz_supply_chain_init(qz_birth_certificate_t *cert_out);
 
 /**
  * Check if eFuse has been provisioned (key burned).
- * @return true if eFuse BLOCK6 is non-zero (key exists)
+ * v090.1: true if KEY0 is non-zero (covers both the v090 layout —
+ * pubkey hash in KEY0 — and the legacy v089.x layout — key in KEY0).
+ * @return true if eFuse KEY0 is non-zero (data exists)
  */
 bool quartz_efuse_is_provisioned(void);
 
 /**
- * Generate and burn eFuse key on first boot.
- * Uses hardware RNG — key has never existed before this call.
+ * Generate and burn the device key on first boot — SCHEME-AWARE (v090.1).
+ *
+ * Reads CODING_SCHEME first and branches the key layout (see
+ * quartz_efuse_layout.h). Burn order: device key (KEY1..) first, pubkey
+ * hash (KEY0..) second — a half-provisioned board keeps a readable key
+ * but reports provision_ok=false until the hash lands.
+ *
+ * Idempotent: an already-provisioned board returns QZ_ERR_INVALID and
+ * burns nothing (matches v089.17 behavior).
+ *
+ * If the scheme cannot hold the 64-byte material (classic ESP32 +
+ * REPEAT) or is unknown, the function FAILS LOUDLY on the serial log
+ * and burns NOTHING — the board stays safely unprovisioned.
  *
  * @param key_out  Output: the generated key (32 bytes)
  *                 WARNING: caller must zero this buffer after use
- * @return QZ_OK on success, QZ_ERR_INVALID if eFuse already provisioned
+ * @return QZ_OK on success, QZ_ERR_INVALID if already provisioned,
+ *         QZ_ERR_UNSUPPORTED if the scheme cannot fit the material
  */
 qz_err_t quartz_efuse_provision(uint8_t key_out[32]);
+
+/**
+ * Burn the device pubkey hash into KEY0 per the v090.1 layout
+ * (second half of the v090 provisioning sequence — called after the
+ * birth certificate exists). Idempotent: skips if KEY0 already carries
+ * data (legacy v089 boards keep their key in KEY0 — never overwritten).
+ *
+ * @param pubkey_hash 32-byte hash of the device pubkey
+ * @return QZ_OK (burned or already present), error otherwise
+ */
+qz_err_t quartz_efuse_burn_pubkey_hash(const uint8_t pubkey_hash[32]);
 
 /**
  * Read the provisioned device key from eFuse (user-key block).
  * @return QZ_OK on success, QZ_ERR_INVALID if not provisioned
  */
 qz_err_t quartz_efuse_get_key(uint8_t key_out[32]);
+
+/* ============ v090.1 status visibility (serial + GATT) ============ */
+
+typedef struct {
+    bool valid;              /* status filled from live eFuse reads */
+    int  scheme;             /* QZ_EFUSE_SCHEME_* (-1 = unknown) */
+    bool provisioned;        /* KEY0 carries data */
+    bool legacy;             /* v089.x layout (key in KEY0) */
+    bool layout_ok;          /* NVS layout marker present (v090 burn completed) */
+    char layout_name[16];    /* "v089-legacy", "v090-2blk", ... */
+    int  key_purpose;        /* C3: purpose of the key block (-1 = n/a) */
+    bool wp_known;
+    bool write_protected;    /* all used key blocks write-protected */
+    int  blocks_used;
+} qz_efuse_status_t;
+
+/**
+ * Read live eFuse provisioning status (CODING_SCHEME, provisioned,
+ * layout, key purpose, write-protect) for boot-time serial + GATT
+ * reporting — lets Norman verify a board WITHOUT esptool.
+ */
+qz_err_t quartz_efuse_get_status(qz_efuse_status_t *out);
+
+/** Serialize a status struct as a compact JSON object (GATT 0A0F). */
+void quartz_efuse_status_json(const qz_efuse_status_t *st, char *buf, size_t len);
 
 /**
  * Create a birth certificate after eFuse provisioning.

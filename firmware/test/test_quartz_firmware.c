@@ -459,6 +459,173 @@ void test_pin_fail_counter_persists(void) {
 
 /* ---- Main ---- */
 
+
+/* ==== v090.1: scheme-aware eFuse layout tests (pure logic) ==== */
+
+#include "quartz_efuse_layout.h"
+
+static uint8_t t_blocks[6][32];
+static void t_blocks_clear(void) { memset(t_blocks, 0, sizeof(t_blocks)); }
+
+static void test_layout_none_classic(void) {
+    qz_efuse_layout_t l;
+    TEST_ASSERT_EQUAL_INT(QZ_EFUSE_LAYOUT_OK,
+        quartz_efuse_layout_for_scheme(QZ_EFUSE_SCHEME_NONE, 3, &l));
+    TEST_ASSERT_EQUAL_UINT8(32, l.usable_bytes);
+    TEST_ASSERT_EQUAL_UINT8(2, l.blocks_used);
+    /* hash = KEY0 only, key = KEY1 only (v090 design) */
+    TEST_ASSERT_EQUAL_UINT8(1, l.hash_nseg);
+    TEST_ASSERT_EQUAL_UINT8(0, l.hash_seg[0].blk);
+    TEST_ASSERT_EQUAL_UINT8(0, l.hash_seg[0].off);
+    TEST_ASSERT_EQUAL_UINT8(32, l.hash_seg[0].len);
+    TEST_ASSERT_EQUAL_UINT8(1, l.key_nseg);
+    TEST_ASSERT_EQUAL_UINT8(1, l.key_seg[0].blk);
+    TEST_ASSERT_EQUAL_UINT8(0, l.key_seg[0].off);
+    TEST_ASSERT_EQUAL_UINT8(32, l.key_seg[0].len);
+}
+
+static void test_layout_none_c3(void) {
+    qz_efuse_layout_t l;
+    TEST_ASSERT_EQUAL_INT(QZ_EFUSE_LAYOUT_OK,
+        quartz_efuse_layout_for_scheme(QZ_EFUSE_SCHEME_NONE, 6, &l));
+    TEST_ASSERT_EQUAL_UINT8(2, l.blocks_used);
+}
+
+/* 3/4: 24 usable bytes/block — 64B material spans 3 blocks */
+static void test_layout_34_classic_fits(void) {
+    qz_efuse_layout_t l;
+    TEST_ASSERT_EQUAL_INT(QZ_EFUSE_LAYOUT_OK,
+        quartz_efuse_layout_for_scheme(QZ_EFUSE_SCHEME_3_4, 3, &l));
+    TEST_ASSERT_EQUAL_UINT8(24, l.usable_bytes);
+    TEST_ASSERT_EQUAL_UINT8(3, l.blocks_used);
+    /* hash: KEY0[0:24] + KEY1[0:8] */
+    TEST_ASSERT_EQUAL_UINT8(2, l.hash_nseg);
+    TEST_ASSERT_EQUAL_UINT8(0, l.hash_seg[0].blk);
+    TEST_ASSERT_EQUAL_UINT8(24, l.hash_seg[0].len);
+    TEST_ASSERT_EQUAL_UINT8(1, l.hash_seg[1].blk);
+    TEST_ASSERT_EQUAL_UINT8(0, l.hash_seg[1].off);
+    TEST_ASSERT_EQUAL_UINT8(8, l.hash_seg[1].len);
+    /* key: KEY1[8:24] (16B) + KEY2[0:16] (16B) */
+    TEST_ASSERT_EQUAL_UINT8(2, l.key_nseg);
+    TEST_ASSERT_EQUAL_UINT8(1, l.key_seg[0].blk);
+    TEST_ASSERT_EQUAL_UINT8(8, l.key_seg[0].off);
+    TEST_ASSERT_EQUAL_UINT8(16, l.key_seg[0].len);
+    TEST_ASSERT_EQUAL_UINT8(2, l.key_seg[1].blk);
+    TEST_ASSERT_EQUAL_UINT8(0, l.key_seg[1].off);
+    TEST_ASSERT_EQUAL_UINT8(16, l.key_seg[1].len);
+}
+
+static void test_layout_34_pack_unpack_roundtrip(void) {
+    qz_efuse_layout_t l;
+    TEST_ASSERT_EQUAL_INT(QZ_EFUSE_LAYOUT_OK,
+        quartz_efuse_layout_for_scheme(QZ_EFUSE_SCHEME_3_4, 3, &l));
+
+    uint8_t hash[32], key[32], out[32];
+    for (int i = 0; i < 32; i++) { hash[i] = i; key[i] = 0xA0 ^ i; }
+    t_blocks_clear();
+    quartz_efuse_pack_item(&l, 0, hash, t_blocks);
+    quartz_efuse_pack_item(&l, 1, key, t_blocks);
+
+    quartz_efuse_unpack_item(&l, 0, t_blocks, out);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(hash, out, 32);
+    quartz_efuse_unpack_item(&l, 1, t_blocks, out);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(key, out, 32);
+
+    /* offsets stay inside the usable region — parity untouched */
+    for (int b = 0; b < 3; b++) {
+        for (int i = 24; i < 32; i++) TEST_ASSERT_EQUAL_UINT8(0, t_blocks[b][i]);
+    }
+}
+
+/* REPEAT: 16 usable bytes/block — 64B material spans 4 blocks */
+static void test_layout_repeat_c3_fits(void) {
+    qz_efuse_layout_t l;
+    TEST_ASSERT_EQUAL_INT(QZ_EFUSE_LAYOUT_OK,
+        quartz_efuse_layout_for_scheme(QZ_EFUSE_SCHEME_REPEAT, 6, &l));
+    TEST_ASSERT_EQUAL_UINT8(16, l.usable_bytes);
+    TEST_ASSERT_EQUAL_UINT8(4, l.blocks_used);
+    TEST_ASSERT_EQUAL_UINT8(2, l.hash_nseg);
+    TEST_ASSERT_EQUAL_UINT8(2, l.key_nseg);
+    TEST_ASSERT_EQUAL_UINT8(2, l.key_seg[0].blk);   /* key = KEY2+KEY3 */
+    TEST_ASSERT_EQUAL_UINT8(3, l.key_seg[1].blk);
+}
+
+static void test_layout_repeat_classic_does_not_fit(void) {
+    /* classic ESP32 has 3 key blocks; REPEAT needs 4 → must NOT fit */
+    qz_efuse_layout_t l;
+    TEST_ASSERT_EQUAL_INT(QZ_EFUSE_LAYOUT_ERR_DOES_NOT_FIT,
+        quartz_efuse_layout_for_scheme(QZ_EFUSE_SCHEME_REPEAT, 3, &l));
+}
+
+static void test_layout_unknown_scheme_rejected(void) {
+    qz_efuse_layout_t l;
+    TEST_ASSERT_EQUAL_INT(QZ_EFUSE_LAYOUT_ERR_UNKNOWN_SCHEME,
+        quartz_efuse_layout_for_scheme(3, 6, &l));   /* RS */
+    TEST_ASSERT_EQUAL_INT(QZ_EFUSE_LAYOUT_ERR_UNKNOWN_SCHEME,
+        quartz_efuse_layout_for_scheme(7, 6, &l));
+}
+
+static void test_layout_repeat_pack_unpack_roundtrip(void) {
+    qz_efuse_layout_t l;
+    TEST_ASSERT_EQUAL_INT(QZ_EFUSE_LAYOUT_OK,
+        quartz_efuse_layout_for_scheme(QZ_EFUSE_SCHEME_REPEAT, 6, &l));
+
+    uint8_t hash[32], key[32], out[32];
+    for (int i = 0; i < 32; i++) { hash[i] = 0x50 + i; key[i] = 0xC3 ^ i; }
+    t_blocks_clear();
+    quartz_efuse_pack_item(&l, 0, hash, t_blocks);
+    quartz_efuse_pack_item(&l, 1, key, t_blocks);
+
+    quartz_efuse_unpack_item(&l, 0, t_blocks, out);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(hash, out, 32);
+    quartz_efuse_unpack_item(&l, 1, t_blocks, out);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(key, out, 32);
+}
+
+static void test_layout_none_pack_unpack_roundtrip(void) {
+    qz_efuse_layout_t l;
+    TEST_ASSERT_EQUAL_INT(QZ_EFUSE_LAYOUT_OK,
+        quartz_efuse_layout_for_scheme(QZ_EFUSE_SCHEME_NONE, 6, &l));
+
+    uint8_t hash[32], key[32], out[32];
+    for (int i = 0; i < 32; i++) { hash[i] = 0x20 + i; key[i] = 0x77 ^ i; }
+    t_blocks_clear();
+    quartz_efuse_pack_item(&l, 0, hash, t_blocks);
+    quartz_efuse_pack_item(&l, 1, key, t_blocks);
+
+    /* hash in KEY0, key in KEY1, nothing in KEY2.. */
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(hash, t_blocks[0], 32);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(key, t_blocks[1], 32);
+    for (int b = 2; b < 6; b++)
+        for (int i = 0; i < 32; i++) TEST_ASSERT_EQUAL_UINT8(0, t_blocks[b][i]);
+
+    quartz_efuse_unpack_item(&l, 1, t_blocks, out);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(key, out, 32);
+}
+
+static void test_legacy_detection(void) {
+    uint8_t legacy_blocks[6][32];
+    memset(legacy_blocks, 0, sizeof(legacy_blocks));
+    for (int i = 0; i < 32; i++) legacy_blocks[0][i] = 0x11;  /* key in KEY0 */
+    TEST_ASSERT_TRUE(quartz_efuse_layout_is_legacy(legacy_blocks, 32));
+
+    uint8_t v090_blocks[6][32];
+    memset(v090_blocks, 0, sizeof(v090_blocks));
+    for (int i = 0; i < 32; i++) v090_blocks[0][i] = 0x22;  /* hash in KEY0 */
+    for (int i = 0; i < 32; i++) v090_blocks[1][i] = 0x33;  /* key in KEY1 */
+    TEST_ASSERT_FALSE(quartz_efuse_layout_is_legacy(v090_blocks, 32));
+
+    memset(v090_blocks, 0, sizeof(v090_blocks));
+    TEST_ASSERT_FALSE(quartz_efuse_layout_is_legacy(v090_blocks, 32));  /* empty */
+}
+
+static void test_scheme_names(void) {
+    TEST_ASSERT_EQUAL_STRING("NONE", quartz_efuse_scheme_name(QZ_EFUSE_SCHEME_NONE));
+    TEST_ASSERT_EQUAL_STRING("3/4", quartz_efuse_scheme_name(QZ_EFUSE_SCHEME_3_4));
+    TEST_ASSERT_EQUAL_STRING("REPEAT", quartz_efuse_scheme_name(QZ_EFUSE_SCHEME_REPEAT));
+    TEST_ASSERT_EQUAL_STRING("?", quartz_efuse_scheme_name(-1));
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -488,6 +655,19 @@ int main(void) {
     /* Persistence tests */
     RUN_TEST(test_pin_survives_nvs_close_reopen);
     RUN_TEST(test_pin_fail_counter_persists);
+
+    /* v090.1: scheme-aware eFuse layout tests */
+    RUN_TEST(test_layout_none_classic);
+    RUN_TEST(test_layout_none_c3);
+    RUN_TEST(test_layout_34_classic_fits);
+    RUN_TEST(test_layout_34_pack_unpack_roundtrip);
+    RUN_TEST(test_layout_repeat_c3_fits);
+    RUN_TEST(test_layout_repeat_classic_does_not_fit);
+    RUN_TEST(test_layout_unknown_scheme_rejected);
+    RUN_TEST(test_layout_repeat_pack_unpack_roundtrip);
+    RUN_TEST(test_layout_none_pack_unpack_roundtrip);
+    RUN_TEST(test_legacy_detection);
+    RUN_TEST(test_scheme_names);
 
     return UNITY_END();
 }

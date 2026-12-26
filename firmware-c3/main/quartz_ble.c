@@ -151,6 +151,19 @@ static uint8_t s_wifi_status_uuid128[16] = {
 
 /* v089.24: WiFi status JSON — rebuilt on every read (relay-status pattern) */
 static char s_wifi_status_json[256] = "{\"v\":1}";
+
+/* v090.1: eFuse status char UUID: 00000A0F-... (read-only JSON — scheme,
+ * provisioned state, layout, key purpose, write-protect; verify WITHOUT
+ * esptool) */
+static uint8_t s_efuse_status_uuid128[16] = {
+    0xFB, 0x34, 0x9B, 0x5F, 0x80, 0x00, 0x00, 0x80,
+    0x00, 0x10, 0x00, 0x00, 0x0F, 0x0A, 0x00, 0x00
+};
+
+/* v090.1: eFuse status JSON — set at boot from supply-chain init,
+ * refreshed on read (relay-status pattern) */
+static char s_efuse_status_json[256] = "{\"v\":1}";
+static uint16_t s_efuse_status_handle = 0;
 static uint16_t s_wifi_status_handle = 0;
 
 /* v086: BLE payloads must fit 31 bytes. The old scan-rsp (name 14 +
@@ -228,6 +241,9 @@ enum {
     QUARTZ_IDX_RELAY_CMD_VAL,
     QUARTZ_IDX_WIFI_STATUS_CHAR,
     QUARTZ_IDX_WIFI_STATUS_VAL,
+    /* v090.1: eFuse status — APPEND-ONLY (handle-shift lesson) */
+    QUARTZ_IDX_EFUSE_STATUS_CHAR,
+    QUARTZ_IDX_EFUSE_STATUS_VAL,
     QUARTZ_IDX_NB,
 };
 
@@ -417,6 +433,16 @@ static esp_gatts_attr_db_t s_attr_db[QUARTZ_IDX_NB] = {
         {ESP_GATT_AUTO_RSP},
         {ESP_UUID_LEN_128, s_wifi_status_uuid128, ESP_GATT_PERM_READ,
          sizeof(s_wifi_status_json), sizeof(s_wifi_status_json), (uint8_t*)s_wifi_status_json}
+    },    /* v090.1: eFuse status — read-only JSON, refreshed on read */
+    [QUARTZ_IDX_EFUSE_STATUS_CHAR] = {
+        {ESP_GATT_AUTO_RSP},
+        {ESP_UUID_LEN_16, (uint8_t*)&s_char_decl_uuid16, ESP_GATT_PERM_READ,
+         sizeof(uint8_t), sizeof(uint8_t), (uint8_t*)&s_props_read}
+    },
+    [QUARTZ_IDX_EFUSE_STATUS_VAL] = {
+        {ESP_GATT_AUTO_RSP},
+        {ESP_UUID_LEN_128, s_efuse_status_uuid128, ESP_GATT_PERM_READ,
+         sizeof(s_efuse_status_json), sizeof(s_efuse_status_json), (uint8_t*)s_efuse_status_json}
     },
 };
 
@@ -532,6 +558,7 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
             s_relay_status_handle = param->add_attr_tab.handles[QUARTZ_IDX_RELAY_STATUS_VAL];
             s_relay_cmd_handle = param->add_attr_tab.handles[QUARTZ_IDX_RELAY_CMD_VAL];
             s_wifi_status_handle = param->add_attr_tab.handles[QUARTZ_IDX_WIFI_STATUS_VAL];
+            s_efuse_status_handle = param->add_attr_tab.handles[QUARTZ_IDX_EFUSE_STATUS_VAL];
             esp_err_t svc_err = esp_ble_gatts_start_service(param->add_attr_tab.handles[QUARTZ_IDX_SVC]);
             if (svc_err != ESP_OK) {
                 ESP_LOGE(TAG, "start_service FAILED: %s", esp_err_to_name(svc_err));
@@ -608,6 +635,13 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
             esp_ble_gatts_set_attr_value(s_wifi_status_handle,
                 (uint16_t) strlen(s_wifi_status_json),
                 (uint8_t*) s_wifi_status_json);
+        }
+        /* v090.1: eFuse status JSON snapshot (0A0F) — serve whatever boot
+         * provisioning recorded (set via quartz_ble_set_efuse_status). */
+        if (param->read.handle == s_efuse_status_handle) {
+            esp_ble_gatts_set_attr_value(s_efuse_status_handle,
+                (uint16_t) strlen(s_efuse_status_json),
+                (uint8_t*) s_efuse_status_json);
         }
         break;
 
@@ -947,3 +981,9 @@ void quartz_ble_unlock(const char *pin) {
 }
 
 #endif /* ESP_PLATFORM */
+
+/* v090.1: boot-time eFuse provisioning status for the GATT 0A0F char */
+void quartz_ble_set_efuse_status(const char *json) {
+    if (!json) return;
+    snprintf(s_efuse_status_json, sizeof(s_efuse_status_json), "%s", json);
+}

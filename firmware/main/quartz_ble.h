@@ -67,3 +67,7 @@ bool quartz_ble_is_advertising(void);
 void quartz_ble_kick_adv(void);
 
 #endif /* QUARTZ_BLE_H */
+
+/* v090.1: record boot-time eFuse provisioning status for GATT 0A0F
+ * (serial-equivalent JSON — scheme/layout/provisioned/purpose/write-protect) */
+void quartz_ble_set_efuse_status(const char *json);
