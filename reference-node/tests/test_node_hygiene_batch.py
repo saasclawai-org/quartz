@@ -596,3 +596,17 @@ def test_rate_limit_numbers_are_unchanged():
     assert (testnet.MSG_RATE_HOUR.max, testnet.MSG_RATE_HOUR.window) == (60, 3600)
     assert (testnet.FaucetRateLimiter.IP_MAX, testnet.FaucetRateLimiter.IP_WINDOW_S) == (5, 3600)
     assert testnet.FaucetRateLimiter.ADDR_WINDOW_S == 86400
+
+
+# ---------------------------------------------------------------------------
+# 7. The UMask=0077 drop-in shipped for the node service (deploy/umask.conf)
+# ---------------------------------------------------------------------------
+
+def test_deploy_drop_in_sets_a_private_umask_only():
+    import configparser
+    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                     'deploy', 'umask.conf')
+    cp = configparser.ConfigParser(strict=False)
+    cp.read(p)
+    assert cp.sections() == ['Service']
+    assert dict(cp.items('Service')) == {'umask': '0077'}
