@@ -145,7 +145,7 @@
         .loading { display: inline-block; width: 20px; height: 20px; border: 2px solid var(--muted); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
     </style>
-</head>
+<script>window.fathom = window.fathom || {q: [["set","siteId","to1b70cl"],["trackPageview"]]};</script><script src="https://analytics.saasclaw.ai/tracker.js" defer id="fathom-script"></script></head>
 <body>
     <div class="header">
         <div class="title">🔮 Quartz</div>
@@ -226,7 +226,7 @@
         <div id="miner-not-connected" class="setup">
             <div class="icon">⛏️</div>
             <h2>Connect Your ESP32</h2>
-            <p>Pair with your ESP32 miner via Bluetooth to monitor hashrate, blocks found, and rewards.</p>
+            <p>Pair with your ESP32 miner over Bluetooth. The web wallet shows that it is connected; for hashrate, blocks found and rewards, use the Android app.</p>
             <button class="btn btn-primary" onclick="pairMiner()">🔗 Pair ESP32 Miner</button>
         </div>
         <div id="miner-connected" style="display: none;">
@@ -258,6 +258,7 @@
                     </div>
                 </div>
             </div>
+            <p id="miner-stats-note" style="display: none; color: var(--muted); font-size: 12px; margin-top: 12px;">The web wallet is connected to this miner but does not read live figures over Bluetooth. For hashrate, blocks and rewards, use the Android app or the block explorer.</p>
             <button class="btn btn-secondary" onclick="unpairMiner()" style="margin-top: 16px;">Disconnect</button>
         </div>
     </div>
@@ -495,7 +496,7 @@
     </div>
 
     <script src="nacl.min.js"></script>
-    <script src="crypto.js"></script>
+    <script src="crypto.js?v=12"></script>
     <script src="streams.js"></script>
     <script src="hardware-wallet.js"></script>
     <script>
@@ -990,13 +991,33 @@
             try {
                 const bundle = QuartzStreams.loadBundle(raw);
                 const next = bundle.addresses[0];
-                out.innerHTML =
-                    '<div style="font-weight:600;">Lane #' + bundle.channelId + ' — ' + bundle.addresses.length +
-                    ' addresses (' + (bundle.mainnet ? 'mainnet' : 'testnet') + ')</div>' +
-                    '<div style="margin-top:6px;">Pay next: <b>' + next + '</b></div>' +
-                    '<button class="btn btn-secondary" style="margin-top:8px;" onclick="navigator.clipboard.writeText(\'' + next + '\')">📋 Copy Next Address</button>';
+                // 2026-12-27 security fix: the result is built as text nodes, never as HTML.
+                out.textContent = '';
+                const head = document.createElement('div');
+                head.style.fontWeight = '600';
+                head.textContent = 'Lane #' + bundle.channelId + ' — ' + bundle.addresses.length +
+                    ' addresses (' + (bundle.mainnet ? 'mainnet' : 'testnet') + ')';
+                const pay = document.createElement('div');
+                pay.style.marginTop = '6px';
+                pay.appendChild(document.createTextNode('Pay next: '));
+                const b = document.createElement('b');
+                b.textContent = next;
+                pay.appendChild(b);
+                const btn = document.createElement('button');
+                btn.className = 'btn btn-secondary';
+                btn.style.marginTop = '8px';
+                btn.textContent = '📋 Copy Next Address';
+                btn.addEventListener('click', () => navigator.clipboard.writeText(next));
+                out.appendChild(head);
+                out.appendChild(pay);
+                out.appendChild(btn);
             } catch (e) {
-                out.innerHTML = '<span style="color:#e74c3c;">' + e.message + '</span>';
+                // 2026-12-27 security fix: an error may echo the pasted text — shown as plain text only.
+                out.textContent = '';
+                const err = document.createElement('span');
+                err.style.color = '#e74c3c';
+                err.textContent = e && e.message ? e.message : 'Not a valid payment bundle';
+                out.appendChild(err);
             }
         }
 
@@ -1141,6 +1162,9 @@
                     (data.messages || []).forEach(m => {
                         const text = m.data_text || '';
                         if (!text.startsWith('NAME:REGISTER') || !m.from) return;
+                        // 2026-12-27 security fix: `from` is untrusted text from the message feed.
+                        // It is only ever treated as an address if it really is one.
+                        if (typeof m.from !== 'string' || !QuartzStreams.validateAddress(m.from)) return;
                         const parts = {};
                         text.split('|').forEach(p => { const i = p.indexOf(':'); if (i > 0) parts[p.slice(0,i)] = p.slice(i+1); });
                         if (!parts.LABEL) return;
@@ -1186,9 +1210,13 @@
             if (!val || val.startsWith('Q')) { el.textContent = ''; return; }
             const hit = await resolveAddressForLabel(val);
             if (hit) {
-                el.innerHTML = hit.conflict
-                    ? `⚠️ Name claimed by multiple addresses — showing latest: <span style="color:var(--orange)">${hit.address}</span>`
-                    : `✓ <span style="color:var(--accent)">${hit.address}</span>`;
+                // 2026-12-27 security fix: text nodes only — the address text comes from the message feed.
+                el.textContent = '';
+                const addrSpan = document.createElement('span');
+                addrSpan.style.color = hit.conflict ? 'var(--orange)' : 'var(--accent)';
+                addrSpan.textContent = hit.address;
+                el.appendChild(document.createTextNode(hit.conflict ? '⚠️ Name claimed by multiple addresses — showing latest: ' : '✓ '));
+                el.appendChild(addrSpan);
             } else {
                 el.textContent = 'No on-chain name matches — using as raw address';
             }
@@ -1273,30 +1301,55 @@
             }
 
             const txList = document.getElementById('tx-list');
+            txList.textContent = '';
             if (!wallet.txs.length) {
-                txList.innerHTML = '<div class="empty"><div class="icon">📋</div><p>No transactions yet</p></div>';
+                const empty = document.createElement('div');
+                empty.className = 'empty';
+                const icon = document.createElement('div');
+                icon.className = 'icon';
+                icon.textContent = '📋';
+                const p = document.createElement('p');
+                p.textContent = 'No transactions yet';
+                empty.appendChild(icon);
+                empty.appendChild(p);
+                txList.appendChild(empty);
             } else {
-                txList.innerHTML = wallet.txs.map(tx => `
-                    <div class="tx-item">
-                        <div class="tx-left">
-                            <div class="tx-icon ${tx.type}">${tx.type === 'sent' ? '📤' : '📥'}</div>
-                            <div class="tx-info">
-                                <h4 class="tx-title" data-cp="${tx.counterparty || ''}">${tx.type === 'sent' ? 'Sent' : 'Received'}</h4>
-                                <p>${tx.time ? new Date(tx.time).toLocaleString() : 'recent block'}</p>
-                            </div>
-                        </div>
-                        <div class="tx-amount ${tx.type}">${tx.type === 'sent' ? '-' : '+'}${tx.amount.toFixed(8)} QZ</div>
-                    </div>
-                `).join('');
-                // Async-decorate tx titles with counterparty names / short addresses
-                txList.querySelectorAll('.tx-title[data-cp]:not([data-cp=""])').forEach(async el => {
-                    const cp = el.dataset.cp;
-                    const base = el.textContent;
-                    const short = cp.slice(0, 8) + '…' + cp.slice(-4);
-                    el.textContent = base + ' · ' + short;
-                    const name = await resolveName(cp);
-                    if (name) el.textContent = base + ' · ' + name;
-                });
+                // 2026-12-27 security fix: rows are built as text nodes, never as HTML —
+                // every field comes from the node's API and is treated as untrusted.
+                for (const tx of wallet.txs) {
+                    const sent = tx.type === 'sent';
+                    const kind = sent ? 'sent' : 'received';
+                    const item = document.createElement('div');
+                    item.className = 'tx-item';
+                    const left = document.createElement('div');
+                    left.className = 'tx-left';
+                    const icon = document.createElement('div');
+                    icon.className = 'tx-icon ' + kind;
+                    icon.textContent = sent ? '📤' : '📥';
+                    const info = document.createElement('div');
+                    info.className = 'tx-info';
+                    const title = document.createElement('h4');
+                    title.className = 'tx-title';
+                    title.textContent = sent ? 'Sent' : 'Received';
+                    const meta = document.createElement('p');
+                    meta.textContent = tx.time ? new Date(tx.time).toLocaleString() : 'recent block';
+                    info.appendChild(title);
+                    info.appendChild(meta);
+                    left.appendChild(icon);
+                    left.appendChild(info);
+                    const amount = document.createElement('div');
+                    amount.className = 'tx-amount ' + kind;
+                    amount.textContent = (sent ? '-' : '+') + Number(tx.amount).toFixed(8) + ' QZ';
+                    item.appendChild(left);
+                    item.appendChild(amount);
+                    txList.appendChild(item);
+                    const cp = (typeof tx.counterparty === 'string' && /^[1-9A-HJ-NP-Za-km-z]{25,40}$/.test(tx.counterparty)) ? tx.counterparty : '';
+                    if (cp) {
+                        const base = title.textContent;
+                        title.textContent = base + ' · ' + cp.slice(0, 8) + '…' + cp.slice(-4);
+                        resolveName(cp).then(name => { if (name) title.textContent = base + ' · ' + name; });
+                    }
+                }
             }
         }
 
@@ -1348,43 +1401,47 @@
             try {
                 minerDevice = await navigator.bluetooth.requestDevice({
                     filters: [{ namePrefix: 'Quartz' }],
-                    optionalServices: ['0000qz01-0000-1000-8000-00805f9b34fb']
+                    optionalServices: ['00000a01-0000-1000-8000-00805f9b34fb']
                 });
+                await minerDevice.gatt.connect();
+                minerDevice.addEventListener('gattserverdisconnected', () => unpairMiner());
+                const idEl = document.getElementById('miner-id');
+                if (idEl) idEl.textContent = minerDevice.name || 'Quartz miner';
                 document.getElementById('miner-not-connected').style.display = 'none';
                 document.getElementById('miner-connected').style.display = 'block';
-                startMinerStats();
+                showMinerStatsUnavailable();
             } catch (err) {
-                alert('Could not connect: ' + err.message);
+                minerDevice = null;
+                alert('Could not connect to the miner: ' + (err && err.message ? err.message : err));
             }
         }
-
         function unpairMiner() {
+            try {
+                if (minerDevice && minerDevice.gatt && minerDevice.gatt.connected) minerDevice.gatt.disconnect();
+            } catch (e) {}
             minerDevice = null;
             document.getElementById('miner-not-connected').style.display = 'block';
             document.getElementById('miner-connected').style.display = 'none';
         }
-
-        function startMinerStats() {
-            let hashrate = 800 + Math.floor(Math.random() * 400);
-            let startTime = Date.now();
-            setInterval(() => {
-                hashrate += Math.floor((Math.random() - 0.5) * 100);
-                hashrate = Math.max(500, Math.min(1500, hashrate));
-                document.getElementById('hashrate').textContent = hashrate;
-                const hrs = Math.floor((Date.now() - startTime) / 3600000);
-                const mins = Math.floor((Date.now() - startTime) / 60000) % 60;
-                document.getElementById('uptime').textContent = `${hrs}h ${mins}m`;
-                document.getElementById('temp').textContent = (45 + Math.floor(Math.random() * 10)) + '°C';
-                document.getElementById('power').textContent = (0.4 + Math.random() * 0.2).toFixed(1) + 'W';
-            }, 2000);
+        // 2026-12-27 fix: the web wallet does not read live figures from the miner (the Android
+        // app does). It used to invent a hashrate, uptime, temperature and power. It now shows
+        // the connection only, and says so.
+        function showMinerStatsUnavailable() {
+            for (const id of ['hashrate', 'blocks-found', 'miner-rewards', 'uptime', 'temp', 'power']) {
+                const n = document.getElementById(id);
+                if (n) n.textContent = '—';
+            }
+            const status = document.querySelector('#miner-connected .miner-status');
+            if (status) status.textContent = 'Connected';
+            const note = document.getElementById('miner-stats-note');
+            if (note) note.style.display = 'block';
         }
-
         // --- Init ---
         if ('serviceWorker' in navigator) {
             // ?v= pins the SW version — CDNs (Cloudflare) cache sw.js for
             // hours and would hold the old worker hostage. Bump with every
             // wallet deploy (must match CACHE_NAME in sw.js).
-            navigator.serviceWorker.register('sw.js?v=11').catch(() => {});
+            navigator.serviceWorker.register('sw.js?v=12').catch(() => {});
         }
         // Load signing crypto (nacl + wordlist) on EVERY path — the
         // reload-and-unlock journey never imported anything, so nacl stayed

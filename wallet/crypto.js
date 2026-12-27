@@ -250,7 +250,13 @@ async function createQuartzWallet() {
 }
 
 async function importQuartzWallet(words) {
-    mnemonicToEntropy(words);
+    // 2026-12-27 fix: this check is asynchronous and its result used to be discarded,
+    // so a mistyped phrase silently produced a different wallet.
+    if (!Array.isArray(words) || words.length !== 12) {
+        throw new Error('A seed phrase must be exactly 12 words');
+    }
+    await loadCrypto();
+    await mnemonicToEntropy(words);   // rejects unknown words and a bad checksum
     const { privateKey, publicKey } = await deriveQuartzKeypair(words);
     const address = await publicKeyToAddress(publicKey);
     return { words, privateKey, publicKey, address };
