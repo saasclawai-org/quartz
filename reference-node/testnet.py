@@ -106,6 +106,16 @@ MSG_RATE_MIN = IPRateLimiter(10, 60)     # messages/send: 10/min per IP
 MSG_RATE_HOUR = IPRateLimiter(60, 3600)  # ...and 60/hour per IP
 PENDING_MSGS_MAX = 500                   # carrier queue cap (drains ~10/block)
 
+# 2026-12-27: cap on any POST body, refused with 413 before it is read.
+# The largest legitimate body is about 2 KB: nodes/register truncates its
+# miner list at 2000 characters, an inference request carries a 784-byte
+# input as hex (1.6 KB), and the firmware's largest POST buffer is 1600
+# bytes. 64 KiB is roughly 30x that. It is deliberately small rather than
+# round and huge: validate_address() decodes base58 in quadratic time
+# (about 0.5 s of CPU for a 64 KiB argument), so this cap is also what
+# bounds that cost per request.
+MAX_POST_BODY_BYTES = 64 * 1024
+
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -2774,12 +2784,19 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip('/')
 
+        # 2026-12-27: body-size cap — an oversized body is refused with 413
+        # before a byte of it is read, on the local handlers and on the
+        # relay path alike (see MAX_POST_BODY_BYTES for the number).
+        content_length = int(self.headers.get('Content-Length', 0) or 0)
+        if content_length > MAX_POST_BODY_BYTES:
+            self.json_error(413, f"Request body too large (limit {MAX_POST_BODY_BYTES} bytes)")
+            return
+
         # Relay BEFORE reading the body — _relay_request consumes it itself
         if self._should_relay(path):
             self._relay_request('POST')
             return
 
-        content_length = int(self.headers.get('Content-Length', 0))
         body = {}
         if content_length > 0:
             try:

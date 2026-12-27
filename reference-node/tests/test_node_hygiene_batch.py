@@ -384,3 +384,108 @@ def test_mining_register_concurrently_keeps_both_files_intact(node_server, miner
     assert keys == dict(pairs)
     assert sorted(allow) == sorted(a for a, _ in pairs)      # each exactly once
     assert not [p for p in miner_files['dir'].iterdir() if p.name.endswith('.tmp')]
+
+
+# ---------------------------------------------------------------------------
+# 4. do_POST refuses an oversized body with 413 before reading it
+# ---------------------------------------------------------------------------
+
+def _post_stub(content_length, path='/api/v1/nothing'):
+    """A handler with no socket. Its rfile RECORDS every read (it must not
+    raise: do_POST wraps the body read in a bare ``except: pass``)."""
+    seen = {}
+
+    class _Rfile:
+        @staticmethod
+        def read(n=-1):
+            seen.setdefault('reads', []).append(n)
+            return b'{}'
+
+    class H(testnet.QuartzAPIHandler):
+        def __init__(self):
+            self.path = path
+            self.headers = {'Content-Length': str(content_length)}
+            self.rfile = _Rfile()
+            self.client_address = ('127.0.0.1', 0)
+
+        def json_error(self, code, message):
+            seen['error'] = (code, message)
+
+        def json_response(self, data, code=200):
+            seen['response'] = (code, data)
+
+        def _relay_request(self, method):
+            seen['relayed'] = True
+
+    return H(), seen
+
+
+def test_post_body_over_the_cap_is_413_without_being_read():
+    cap = testnet.MAX_POST_BODY_BYTES
+    for length in (cap + 1, 10 * cap, 25 * 1024 * 1024):
+        h, seen = _post_stub(length)
+        h.do_POST()
+        assert seen['error'][0] == 413, length
+        assert 'reads' not in seen and 'response' not in seen, length
+
+
+def test_post_body_at_the_cap_is_still_read():
+    # Exactly the cap is allowed: the limit applies to anything above it.
+    # (An unknown path: the body is read and parsed, then answered 404.)
+    h, seen = _post_stub(testnet.MAX_POST_BODY_BYTES)
+    h.do_POST()
+    assert seen['reads'] == [testnet.MAX_POST_BODY_BYTES]
+    assert seen['error'][0] == 404
+
+
+def test_post_body_over_the_cap_is_refused_before_relaying(monkeypatch):
+    monkeypatch.setattr(testnet.QuartzAPIHandler, 'relay_url',
+                        'http://upstream.invalid')
+    h, seen = _post_stub(testnet.MAX_POST_BODY_BYTES + 1,
+                         path='/api/v1/inference/request')
+    assert h._should_relay('/api/v1/inference/request')      # would have been relayed
+    h.do_POST()
+    assert seen['error'][0] == 413
+    assert 'relayed' not in seen and 'reads' not in seen
+
+
+def test_post_body_cap_is_far_above_the_largest_legitimate_bodies(node_server):
+    cap = testnet.MAX_POST_BODY_BYTES
+
+    # Largest nodes/register body the handler keeps anything from.
+    miners = ','.join(f'{i:010d}:123456' for i in range(200))    # > 2000 chars
+    biggest = json.dumps({'node_id': 'a' * 32, 'role': 'gateway', 'height': 1,
+                          'miners': miners}).encode()
+    # Largest inference request: the full 784-byte input, hex-encoded.
+    inference = json.dumps({'payer': _address(), 'input': 'ab' * 784}).encode()
+    assert len(biggest) > len(inference) > 1500
+    assert cap >= 16 * len(biggest)            # at least an order of magnitude
+
+    base = node_server['base']
+    status, body = _post(base + '/api/v1/nodes/register', raw=biggest)
+    assert status == 200, body                      # accepted, not 413
+    status, body = _post(base + '/api/v1/inference/request', raw=inference)
+    assert status == 402, body                      # parsed; refused for balance
+    assert 'balance' in body['error']
+
+
+def test_post_body_cap_leaves_ordinary_requests_alone(node_server):
+    # Over the wire: one byte too many is refused even on a path that would
+    # otherwise queue a message, and nothing is queued or counted; a body of
+    # exactly the cap is handled as usual.
+    url = node_server['base'] + '/api/v1/messages/send'
+    overhead = len(json.dumps({'text': 'hi', 'pad': ''}).encode())
+    cap = testnet.MAX_POST_BODY_BYTES
+
+    too_big = json.dumps({'text': 'hi', 'pad': 'x' * (cap - overhead + 1)}).encode()
+    assert len(too_big) == cap + 1
+    status, body = _post(url, raw=too_big)
+    assert status == 413 and 'too large' in body['error']
+    assert node_server['chain']._pending_msgs == []
+    assert testnet.MSG_RATE_MIN._events == {}
+
+    fits = json.dumps({'text': 'hi', 'pad': 'x' * (cap - overhead)}).encode()
+    assert len(fits) == cap
+    status, body = _post(url, raw=fits)
+    assert status == 200 and body['status'] == 'queued'
+    assert len(node_server['chain']._pending_msgs) == 1
