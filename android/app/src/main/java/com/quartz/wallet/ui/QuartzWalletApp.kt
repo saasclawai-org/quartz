@@ -1019,7 +1019,17 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
     LaunchedEffect(Unit) {
         while (true) {
             val loaded = SoftwareWallet.load(actx)
-            val storeAddr = WalletStore(actx).getAddress()
+            val store = WalletStore(actx)
+            var storeAddr = store.getAddress()
+            /* UX audit F4: remember a connected miner's address — and nothing
+             * else — when this phone holds no keys, so the Wallet tab can show it
+             * watch-only. Replaces only a previous watch-only address, never a
+             * wallet with keys. */
+            if (loaded == null && walletAddress.isNotBlank() &&
+                (storeAddr == null || store.isWatchOnly())) {
+                runCatching { store.saveWatchOnlyAddress(walletAddress.trim()) }
+                    .onSuccess { storeAddr = walletAddress.trim() }
+            }
             // v0.2.40-ux (audit F4): watch-only stores the address without
             // keys — fall back to it so the card still polls and labels
             val addr = loaded?.third ?: storeAddr

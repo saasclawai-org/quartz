@@ -55,6 +55,22 @@ class WalletStore(private val context: Context) {
             .apply()
     }
 
+    /** True when the phone only watches a miner's address (no keys stored). */
+    fun isWatchOnly(): Boolean = getMode() == WalletMode.HARDWARE
+
+    /** Watch-only (UX audit F4, 2026-12-27): remember a paired miner's address
+     *  and NOTHING else — no key material, not even a public key — so the Wallet
+     *  tab can show that wallet's balance while signing stays on the miner. */
+    fun saveWatchOnlyAddress(address: String) {
+        prefs.edit()
+            .putString(KEY_MODE, WalletMode.HARDWARE.name)
+            .putString(KEY_ADDRESS, address)
+            .remove(KEY_PUBKEY)
+            .remove(KEY_SEED)
+            .remove(KEY_PRIVKEY)
+            .apply()
+    }
+
     // --- Software mode (stores encrypted private key) ---
     fun saveSoftwareWallet(seedPhrase: String, privateKey: ByteArray, publicKey: ByteArray, address: String) {
         prefs.edit()
