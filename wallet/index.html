@@ -575,13 +575,18 @@
         const NODE_URL = 'https://quartzchain.net';
 
         // --- PIN-based encryption (Web Crypto API: PBKDF2 + AES-GCM) ---
-        async function derivePinKey(pin, salt) {
+        // 2026-12-27: raised from 100,000 to 600,000 rounds (current guidance for
+        // PBKDF2-SHA256). Wallets saved with the old count still unlock (that count
+        // is tried second) and are re-saved with the new count when they do.
+        const PIN_ROUNDS = 600000;
+        const PIN_ROUNDS_LEGACY = 100000;
+        async function derivePinKey(pin, salt, rounds = PIN_ROUNDS) {
             const keyMaterial = await crypto.subtle.importKey(
                 'raw', new TextEncoder().encode(pin),
                 { name: 'PBKDF2' }, false, ['deriveKey']
             );
             return crypto.subtle.deriveKey(
-                { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+                { name: 'PBKDF2', salt, iterations: rounds, hash: 'SHA-256' },
                 keyMaterial,
                 { name: 'AES-GCM', length: 256 },
                 false, ['encrypt', 'decrypt']
@@ -613,13 +618,20 @@
             const salt = combined.slice(0, 16);
             const iv = combined.slice(16, 28);
             const ciphertext = combined.slice(28);
-            const key = await derivePinKey(pin, salt);
-            const decrypted = await crypto.subtle.decrypt(
-                { name: 'AES-GCM', iv },
-                key,
-                ciphertext
-            );
-            return JSON.parse(new TextDecoder().decode(decrypted));
+            let decrypted, legacyRounds = false;
+            try {
+                decrypted = await crypto.subtle.decrypt(
+                    { name: 'AES-GCM', iv }, await derivePinKey(pin, salt, PIN_ROUNDS), ciphertext);
+            } catch (e) {
+                // Not decodable with the current count: the PIN is wrong, or the wallet
+                // was saved with the old count. The old count is tried once more.
+                decrypted = await crypto.subtle.decrypt(
+                    { name: 'AES-GCM', iv }, await derivePinKey(pin, salt, PIN_ROUNDS_LEGACY), ciphertext);
+                legacyRounds = true;
+            }
+            const result = JSON.parse(new TextDecoder().decode(decrypted));
+            if (legacyRounds) result.legacyRounds = true;
+            return result;
         }
 
         // --- Node API ---
@@ -835,6 +847,13 @@
                 wallet.words = decrypted.words;
                 wallet.privateKey = decrypted.privateKey;
                 wallet.locked = false;
+                if (decrypted.legacyRounds) {
+                    // Saved with the old, weaker count: re-encrypt with the current one.
+                    try {
+                        wallet.encrypted_seed = await encryptSeed(pin, wallet.words, wallet.privateKey);
+                        saveWallet();
+                    } catch (e) { /* it simply unlocks with the old count again next time */ }
+                }
                 document.getElementById('unlock-error').style.display = 'none';
                 document.getElementById('unlock-pin').value = '';
                 closeModal('modal-unlock');
@@ -1441,7 +1460,7 @@
             // ?v= pins the SW version — CDNs (Cloudflare) cache sw.js for
             // hours and would hold the old worker hostage. Bump with every
             // wallet deploy (must match CACHE_NAME in sw.js).
-            navigator.serviceWorker.register('sw.js?v=12').catch(() => {});
+            navigator.serviceWorker.register('sw.js?v=13').catch(() => {});
         }
         // Load signing crypto (nacl + wordlist) on EVERY path — the
         // reload-and-unlock journey never imported anything, so nacl stayed
