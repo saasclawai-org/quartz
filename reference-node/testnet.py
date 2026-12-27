@@ -16,6 +16,7 @@ import math
 import os
 import signal
 import struct
+import tempfile
 import time
 import threading
 import collections
@@ -1829,6 +1830,37 @@ def _load_miner_keys():
     return km
 
 
+# 2026-12-27: registration is a read-modify-write of two files that every
+# mining submit reads. The writes are serialised (ThreadingHTTPServer used
+# to let two registrations interleave) and each file is replaced whole.
+_MINER_REG_LOCK = threading.Lock()
+
+
+def _write_json_private(path, obj):
+    """Replace `path` with `obj` as JSON — atomically and privately.
+
+    Written to a temporary file in the SAME directory (so the final rename
+    never crosses filesystems), flushed, then renamed over the target:
+    a crash or a concurrent reader never sees a truncated file. The result
+    is mode 0600 whether the file is new or already existed."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or '.',
+                               prefix=os.path.basename(path) + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(obj, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.chmod(path, 0o600)
+
+
 # === The throttle (Norman's design): per-identity accepted-submission caps ===
 # Each address submits at most RATE_LIMIT_PER_HOUR accepted blocks per rolling
 # hour — board-plausible rates. A CPU fleet gets clamped to the same ceiling.
@@ -2892,21 +2924,42 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             # already consumed, so DO NOT re-read it.)
             _addr = str(body.get('address', ''))
             _key = str(body.get('key', ''))
-            if not _addr or len(_key) != 64:
+            # 2026-12-27: the address must BE one (format + checksum; the
+            # length bound keeps the base58 decode cheap) and the key must
+            # be exactly 64 hexadecimal characters. Nothing else changes:
+            # registration stays open, no proof of hardware is required.
+            from quartz.crypto import validate_address
+            if not _addr or len(_addr) > 64 or not validate_address(_addr):
+                self.json_error(400, "valid Quartz address required")
+                return
+            if len(_key) != 64 or any(c not in '0123456789abcdefABCDEF' for c in _key):
                 self.json_error(400, "address + 64-hex key required")
                 return
-            _km = _load_miner_keys()
-            if _addr in _km and _km[_addr] != _key:
-                self.json_error(409, "Address already registered with a different key")
-                return
-            _km[_addr] = _key
-            with open(MINER_KEYS_PATH, 'w') as f:
-                json.dump(_km, f, indent=2)
-            _al = set(_load_allowed_miners())
-            if _addr not in _al:
-                _al.add(_addr)
-                with open(ALLOWED_MINERS_PATH, 'w') as f:
-                    json.dump({'addresses': sorted(_al)}, f, indent=2)
+            # One registration at a time, and each file replaced whole —
+            # two registrations at once used to interleave their writes.
+            # The key file goes first: an address is never allowlisted
+            # without its key. The loaders' caches are not edited in place;
+            # they are marked stale and re-read once the files are on disk.
+            with _MINER_REG_LOCK:
+                _km = dict(_load_miner_keys())
+                if _addr in _km and _km[_addr] != _key:
+                    self.json_error(409, "Address already registered with a different key")
+                    return
+                _km[_addr] = _key
+                _miner_keys_cache['mtime'] = None
+                _allowed_cache['mtime'] = None
+                try:
+                    _write_json_private(MINER_KEYS_PATH, _km)
+                    _al = set(_load_allowed_miners())
+                    if _addr not in _al:
+                        _write_json_private(ALLOWED_MINERS_PATH,
+                                            {'addresses': sorted(_al | {_addr})})
+                except OSError as e:
+                    print("⛏ REGISTER failed for %s (%s)" % (_addr[:16], e), flush=True)
+                    self.json_error(500, "registration could not be saved - retry")
+                    return
+                _load_miner_keys()
+                _load_allowed_miners()
             print("⛏ REGISTERED: %s (keyed gates active)" % _addr[:16], flush=True)
             self.json_response({"status": "registered", "address": _addr})
 

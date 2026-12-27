@@ -212,3 +212,175 @@ def test_messages_send_empty_from_is_treated_as_absent(node_server):
     status, body = _msg(node_server, **{'from': ''})
     assert status == 200, body
     assert node_server['chain']._pending_msgs[-1]['from'] == ''
+
+
+# ---------------------------------------------------------------------------
+# 3. POST /api/v1/mining/register — validate, write both files atomically
+# ---------------------------------------------------------------------------
+
+_KEY_A = 'ab' * 32          # 64 hex chars — a throwaway, registered with nobody
+_KEY_B = 'cd' * 32
+
+
+@pytest.fixture
+def miner_files(node_server, monkeypatch):
+    """Both registry files live in tmp_path; the loaders' caches and the
+    consensus key matrix are isolated from the rest of the process."""
+    d = node_server['dir']
+    monkeypatch.setattr(testnet, 'MINER_KEYS_PATH', str(d / 'miner_keys.json'))
+    monkeypatch.setattr(testnet, 'ALLOWED_MINERS_PATH', str(d / 'allowed_miners.json'))
+    monkeypatch.setattr(testnet, '_miner_keys_cache', {'mtime': None, 'map': {}})
+    monkeypatch.setattr(testnet, '_allowed_cache', {'mtime': None, 'set': frozenset()})
+    pushes = []
+    monkeypatch.setattr(testnet, 'set_device_keys', lambda km: pushes.append(dict(km)))
+    return {'keys': d / 'miner_keys.json', 'allow': d / 'allowed_miners.json',
+            'pushes': pushes, 'dir': d}
+
+
+def _mode(p):
+    return oct(os.stat(p).st_mode & 0o777)
+
+
+def _register(node_server, address, key):
+    return _post(node_server['base'] + '/api/v1/mining/register',
+                 {'address': address, 'key': key})
+
+
+def test_mining_register_rejects_an_invalid_address(node_server, miner_files):
+    for bad in ('miner-01', 'Q' * 34, '', _address()[:-1] + '1'):
+        status, body = _register(node_server, bad, _KEY_A)
+        assert status == 400, body
+    assert not miner_files['keys'].exists()
+    assert not miner_files['allow'].exists()
+
+
+@pytest.mark.parametrize('key', ['ab' * 31, 'ab' * 33, 'zz' * 32, 'ab' * 31 + 'g ',
+                                 ' ' + 'ab' * 31 + 'f'],
+                         ids=['63-chars', '65-chars', 'non-hex', 'g-suffix', 'leading-space'])
+def test_mining_register_requires_exactly_64_hex_chars(node_server, miner_files, key):
+    status, body = _register(node_server, _address(), key)
+    assert status == 400, body
+    assert not miner_files['keys'].exists()
+
+
+def test_mining_register_writes_both_files_once_and_privately(node_server, miner_files):
+    addr = _address()
+    status, body = _register(node_server, addr, _KEY_A)
+    assert status == 200, body
+    assert body['status'] == 'registered'
+
+    assert json.loads(miner_files['keys'].read_text()) == {addr: _KEY_A}
+    assert json.loads(miner_files['allow'].read_text()) == {'addresses': [addr]}
+    assert _mode(miner_files['keys']) == '0o600'
+    assert _mode(miner_files['allow']) == '0o600'
+    # No temporary file is left next to the registries.
+    assert sorted(p.name for p in miner_files['dir'].iterdir()) == [
+        'allowed_miners.json', 'miner_keys.json', 'node-data']
+    # The new key is live in this process right away (pushed to consensus).
+    assert miner_files['pushes'][-1] == {addr: _KEY_A}
+    assert testnet._load_allowed_miners() == frozenset([addr])
+
+
+def test_mining_register_never_duplicates_an_allowlist_entry(node_server, miner_files):
+    addr, other = _address(), _address(b'\x02')
+    for a, k in ((addr, _KEY_A), (addr, _KEY_A), (other, _KEY_B), (addr, _KEY_A)):
+        status, _ = _register(node_server, a, k)
+        assert status == 200
+    allow = json.loads(miner_files['allow'].read_text())['addresses']
+    assert allow.count(addr) == 1 and allow.count(other) == 1
+    assert json.loads(miner_files['keys'].read_text()) == {addr: _KEY_A, other: _KEY_B}
+
+
+def test_mining_register_conflicting_key_changes_nothing(node_server, miner_files):
+    addr = _address()
+    assert _register(node_server, addr, _KEY_A)[0] == 200
+    before = (miner_files['keys'].read_bytes(), miner_files['allow'].read_bytes())
+    status, body = _register(node_server, addr, _KEY_B)
+    assert status == 409, body
+    assert (miner_files['keys'].read_bytes(), miner_files['allow'].read_bytes()) == before
+
+
+def test_mining_register_tightens_existing_wider_files_and_keeps_entries(node_server, miner_files):
+    old = _address(b'\x03')
+    miner_files['keys'].write_text(json.dumps({old: _KEY_B}))
+    miner_files['allow'].write_text(json.dumps([old, old]))   # legacy list form
+    os.chmod(miner_files['keys'], 0o644)
+    os.chmod(miner_files['allow'], 0o644)
+
+    addr = _address()
+    assert _register(node_server, addr, _KEY_A)[0] == 200
+
+    assert json.loads(miner_files['keys'].read_text()) == {old: _KEY_B, addr: _KEY_A}
+    assert json.loads(miner_files['allow'].read_text()) == {'addresses': sorted([old, addr])}
+    assert _mode(miner_files['keys']) == '0o600' and _mode(miner_files['allow']) == '0o600'
+
+
+def test_mining_register_failed_write_leaves_the_old_file_whole(node_server, miner_files,
+                                                                monkeypatch):
+    addr, new = _address(), _address(b'\x04')
+    assert _register(node_server, addr, _KEY_A)[0] == 200
+    before = miner_files['keys'].read_bytes()
+
+    real_dump = json.dump
+
+    def _dump_then_die(obj, f, **kw):
+        f.write('{"partial": ')            # half a file ...
+        raise OSError(28, 'No space left on device')
+
+    monkeypatch.setattr(testnet.json, 'dump', _dump_then_die)
+    status, body = _register(node_server, new, _KEY_B)
+    monkeypatch.setattr(testnet.json, 'dump', real_dump)
+
+    assert status == 500 and 'error' in body
+    assert miner_files['keys'].read_bytes() == before          # untouched
+    assert testnet._load_miner_keys() == {addr: _KEY_A}        # still what is on disk
+    assert not [p for p in miner_files['dir'].iterdir() if p.name.endswith('.tmp')]
+
+
+def test_write_json_private_replaces_whole_and_cleans_up(tmp_path):
+    target = tmp_path / 'f.json'
+    target.write_text('{"old": 1}')
+    os.chmod(target, 0o644)
+    testnet._write_json_private(str(target), {'new': [1, 2]})
+    assert json.loads(target.read_text()) == {'new': [1, 2]}
+    assert _mode(target) == '0o600'
+    assert [p.name for p in tmp_path.iterdir()] == ['f.json']
+
+    class _Boom(Exception):
+        pass
+
+    def _die(obj, f, **kw):
+        f.write('{')
+        raise _Boom()
+
+    import testnet as _t
+    real = _t.json.dump
+    _t.json.dump = _die
+    try:
+        with pytest.raises(_Boom):
+            _t._write_json_private(str(target), {'x': 1})
+    finally:
+        _t.json.dump = real
+    assert json.loads(target.read_text()) == {'new': [1, 2]}
+    assert [p.name for p in tmp_path.iterdir()] == ['f.json']
+
+
+def test_mining_register_concurrently_keeps_both_files_intact(node_server, miner_files):
+    pairs = [(_address(bytes([i + 10])), '%064x' % (i + 1)) for i in range(24)]
+    results = []
+
+    def _one(a, k):
+        results.append(_register(node_server, a, k)[0])
+
+    threads = [threading.Thread(target=_one, args=pk) for pk in pairs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+    assert results == [200] * len(pairs)
+
+    keys = json.loads(miner_files['keys'].read_text())
+    allow = json.loads(miner_files['allow'].read_text())['addresses']
+    assert keys == dict(pairs)
+    assert sorted(allow) == sorted(a for a, _ in pairs)      # each exactly once
+    assert not [p for p in miner_files['dir'].iterdir() if p.name.endswith('.tmp')]
