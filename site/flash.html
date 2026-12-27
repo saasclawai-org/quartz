@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Quartz — Web Flasher</title>
-  <meta name="description" content="Flash Quartz miner firmware to your ESP32 directly from the browser. No tools, no drivers, no terminal.">
+  <meta name="description" content="Flash Quartz miner firmware to your ESP32 directly from the browser — seed backup, WiFi provisioning and mining setup included.">
   <link rel="stylesheet" href="/css/quartz.css">
   <style>
     body { max-width: 860px; margin: 0 auto; padding: 0 20px 60px; }
@@ -33,8 +33,9 @@
         <a href="/hardware.html">Hardware</a>
         <a href="/mining.html">Mining</a>
         <a href="/tokenomics.html">Tokenomics</a>
+          <a href="/liquidity.html" style="color:#00d4aa;font-weight:600">Liquidity</a>
         <a href="/demos/">Demos</a><a href="/explorer/">Explorer</a>
-        <a href="/wallet/">Wallet</a>
+        <a href="/wallet/">Wallet</a><a href="/wallets.html">Create</a>
         <a href="/tenets.html" style="color:#00d4aa;font-weight:600">Tenets</a>
           <a href="/lessons.html" style="color:#00d4aa;font-weight:600">Lessons</a>
           <a href="/provenance.html" style="color:#00d4aa;font-weight:600">Provenance</a>
@@ -45,18 +46,18 @@
 
   <div class="flash-hero">
     <h1>⚡ Flash Quartz from your browser</h1>
-    <p>Plug in your ESP32 board, click one button. No Python, no drivers, no terminal.</p>
+    <p>Plug in your ESP32 board, flash from the browser — then finish setup from the serial console or the built-in portal. No Python, no drivers.</p>
     <p style="font-size:13.5px">Works with <b>Chrome, Edge, and Opera</b> on desktop (needs Web Serial). On Firefox/Safari? Use the <a href="/download.html">manual instructions</a>.</p>
   </div>
 
   <div class="flash-cards">
     <div class="flash-card">
       <h3>ESP32-C3 · recommended</h3>
-      <p>The $3 Super Mini. Best value miner — the board most Quartz miners start with. Firmware v089.17.</p>
+      <p>The $3 Super Mini. Best value miner — the board most Quartz miners start with. Firmware v089.25.</p>
     </div>
     <div class="flash-card">
       <h3>ESP32 (classic)</h3>
-      <p>Original ESP32 / WROOM boards, M5Stack Core. Firmware v089.18.</p>
+      <p>Original ESP32 / WROOM boards, M5Stack Core. Firmware v089.24.</p>
     </div>
     <div class="flash-card">
       <h3>ESP32-S3</h3>
@@ -66,23 +67,30 @@
 
   <div class="flash-actions">
     <esp-web-install-button manifest="/tools/manifests/flash-full.json">
-      <button class="btn btn-primary btn-xlarge" slot="activate">🚀 Connect board &amp; flash (fresh install)</button>
+      <button class="btn btn-primary btn-xlarge" slot="activate">🚀 Connect board &amp; flash</button>
     </esp-web-install-button>
-    <esp-web-install-button manifest="/tools/manifests/update-app-only.json">
-      <button class="btn btn-secondary" slot="activate">🔄 Update app only — keep my wallet</button>
-    </esp-web-install-button>
-    <p class="flash-note"><b>Fresh install</b> erases the chip and sets up everything (use it on new boards).<br>
-    <b>Update app only</b> rewrites just the application and preserves your wallet &amp; WiFi settings. If the dialog asks about erasing, choose <b>Keep</b>.</p>
+    <p class="flash-note">The installer may offer an <b>Erase device</b> checkbox — leave it unchecked unless the board is locked (forgotten PIN): erasing wipes the wallet and the board generates a fresh one on next boot.<br>
+    Normal installs never touch the wallet partition — your wallet, seed backup and settings survive every reflash.</p>
   </div>
 
   <div class="flash-steps">
     <ol>
       <li><b>Plug the board in</b> via USB. If it has a data/charge switch, use <code>data</code> — many cables are charge-only and won't work.</li>
-      <li><b>Click a flash button</b> above and pick the port (<code>USB Serial</code> on Windows, <code>/dev/ttyUSB*</code> or <code>/dev/ttyACM*</code> on Linux/Mac).</li>
-      <li><b>Wait for the success screen</b> (~1–2 minutes). The board reboots into Quartz automatically.</li>
-      <li><b>Connect to WiFi:</b> on first boot the board shows a <code>Quartz-XXXX</code> setup network — join it from your phone to configure your WiFi, then it starts mining.</li>
+      <li><b>Click the flash button</b> above and pick the port (<code>USB Serial</code> on Windows, <code>/dev/ttyUSB*</code> or <code>/dev/ttyACM*</code> on Linux/Mac).</li>
+      <li><b>Wait for the success screen</b> (~1–2 minutes), then <b>open a serial monitor</b> on that port at <code>115200</code> baud — the Arduino IDE serial monitor, <code>idf.py monitor</code>, PuTTY or <code>screen</code> all work.</li>
+      <li><b>Write down your seed phrase.</b> Right after boot the board prints a <code>🔮 QUARTZ WALLET — SEED PHRASE</code> banner with all 12 words. <b>These words are the only backup of your wallet</b> — write them on paper, never screenshot or share them. Missed the banner? It repeats on every boot until confirmed, and the <code>seed</code> command re-prints it any time.</li>
+      <li><b>Confirm the seed:</b> type <code>confirm</code> and press Enter (or hold the BOOT/PRG button 3 seconds). The board wipes its copy of the words — your paper is now the only copy — and mining unlocks.</li>
+      <li><b>Connect to WiFi — either way works:</b>
+        <ul>
+          <li><b>Serial:</b> type <code>wifi your-network-name your-password</code> — the network name is the first word, everything after it is the password (spaces in the password are fine; network names with spaces go through the portal instead). The board saves and reboots connected.</li>
+          <li><b>Portal:</b> do nothing — after 5 failed connection attempts (~30s) the board broadcasts a <code>Quartz-XXXX</code> setup network. Join it from your phone, open <code>192.168.4.1</code>, enter your WiFi name and password in the form (network names with spaces and special characters are fine here), save.</li>
+        </ul>
+      </li>
+      <li><b>Mining starts.</b> The board pulls work from the Quartz network and submits blocks — watch it on the <a href="/explorer/">explorer</a>.</li>
     </ol>
   </div>
+
+  <div class="flash-note"><b>Handy serial commands</b> (each ends with Enter): <code>help</code> — everything the board can do · <code>address</code> — your wallet address · <code>seed</code> — re-print the 12 words · <code>confirm</code> — confirm your backup · <code>wifi status</code> — connection state + last error · <code>wifi</code> — forget WiFi, reopen the setup portal · <code>portal</code> — open the setup portal, keep saved settings · <code>meshscan</code> — nearby networks and channels.</div>
 
   <p class="flash-note">Stuck? The board isn't listed, or flashing fails? See <a href="/setup.html">Setup Help</a> or the <a href="/download.html">manual esptool instructions</a>.<br>
   Images are pinned to the documented release set on the <a href="/download.html">Download page</a> — same files, zero surprises.</p>

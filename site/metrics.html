@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Quartz — Key Metrics vs Bitcoin, Litecoin, Ethereum &amp; Solana</title>
+    <meta name="description" content="Quartz testnet key metrics vs BTC, LTC, ETH and SOL: confirmation time, block time, throughput cap, miner hardware and power. Live stats from the testnet node. A $5 board, 30-second blocks, payments that relay over mesh.">
+    <link rel="stylesheet" href="/css/quartz.css">
+<script>window.fathom = window.fathom || {q: [["set","siteId","to1b70cl"],["trackPageview"]]};</script><script src="https://analytics.saasclaw.ai/tracker.js" defer id="fathom-script"></script></head>
+<body>
+    <div class="crystal-bg"></div>
+
+    <nav class="quartz-nav">
+      <div class="quartz-nav-inner">
+        <a href="/" class="quartz-nav-logo">🔮 Quartz</a>
+        <button class="quartz-nav-toggle" onclick="this.classList.toggle('open');this.parentElement.querySelector('.quartz-nav-links').classList.toggle('open')" aria-label="Menu"><span></span><span></span><span></span></button><div class="quartz-nav-links">
+          <a href="/hardware.html">Hardware</a>
+          <a href="/mining.html">Mining</a>
+          <a href="/energy.html">Energy</a>
+          <a href="/iot.html" style="color:#00d4aa;font-weight:600">IoT</a>
+          <a href="/meshtastic.html" style="color:#00d4aa;font-weight:600">Meshtastic</a>
+          <a href="/metrics.html" style="color:#00d4aa;font-weight:600">Metrics</a>
+          <a href="/tokenomics.html">Tokenomics</a>
+          <a href="/liquidity.html" style="color:#00d4aa;font-weight:600">Liquidity</a>
+          <a href="/agents.html">Agents</a>
+          <a href="/tenets.html" style="color:#00d4aa;font-weight:600">Tenets</a>
+          <a href="/lessons.html" style="color:#00d4aa;font-weight:600">Lessons</a>
+          <a href="/provenance.html" style="color:#00d4aa;font-weight:600">Provenance</a>
+          <a href="/security.html">Security</a>
+          <a href="/bridge.html" style="color:#ff6b35;font-weight:600">Bridge</a>
+        </div>
+      </div>
+    </nav>
+
+    <!-- Page Header -->
+    <div class="hero">
+        <div class="hero-badge"><div class="dot"></div>Live testnet · stats update from the node every 15s</div>
+        <div class="crystal">📊</div>
+        <h1>Key Metrics</h1>
+        <p class="tagline">A $5 board, 30-second blocks, and payments that relay over mesh without internet.</p>
+    </div>
+
+    <div class="container">
+
+    <!-- Live testnet stats -->
+    <section>
+        <h2>Testnet right now</h2>
+        <p style="color:var(--muted);max-width:720px;">Pulled live from the testnet node — same API the miners and explorer use. Numbers move as boards join and leave.</p>
+        <div class="stats" style="grid-template-columns:repeat(5,1fr);">
+            <div class="stat"><div class="value" id="st-height">—</div><div class="label">Block height</div></div>
+            <div class="stat"><div class="value" id="st-diff">—</div><div class="label">Difficulty (bits)</div></div>
+            <div class="stat"><div class="value" id="st-hash">—</div><div class="label">Network hashrate</div></div>
+            <div class="stat"><div class="value" id="st-miners">—</div><div class="label">Active miners</div></div>
+            <div class="stat"><div class="value" id="st-target">—</div><div class="label">Block target</div></div>
+        </div>
+    </section>
+
+    <!-- Confirmation time -->
+    <section>
+        <h2>How fast does a payment confirm?</h2>
+        <p>A transaction is <strong>confirmed when it lands in the next block</strong> — there is no mempool queue on an empty testnet (blocks carry 1–3 transactions of a 10-transaction cap).</p>
+        <p>At the design target of <strong>30-second blocks</strong>, a payment confirms in <strong>~15 seconds on average, 30s worst case</strong>. Bitcoin-style 6-block finality lands at roughly <strong>3 minutes</strong>. For a payment between two devices — a charger paying a car, a sensor paying a gateway — that is faster than the handshake that requested it.</p>
+        <div class="note">
+            🔧 <strong>Testnet tuning note:</strong> difficulty retargets every 144 blocks and is currently chasing a hashrate that tripled in one day (three boards became seven). Expect bursts and droughts while it settles — today's logs show block gaps from ~1 second to ~2 minutes. The retarget is being smoothed so blocks settle near the 30-second target.
+        </div>
+        <div class="note">
+            ⚖️ <strong>Honest finality:</strong> the testnet runs on a single node today, so reorg risk is theoretical and one confirmation is de-facto final. Mainnet multi-node consensus changes that picture — the numbers above describe the protocol's design, not today's single-operator reality.
+        </div>
+    </section>
+
+    <!-- Head-to-head -->
+    <section>
+        <h2>Head-to-head</h2>
+        <p style="color:var(--muted);max-width:720px;">Quartz numbers are design targets on testnet — not mainnet claims. Comparison chains use their published mainnet parameters.</p>
+        <div style="overflow-x:auto;">
+        <table>
+            <thead>
+                <tr>
+                    <th style="text-align:left;">Metric</th>
+                    <th>Quartz</th>
+                    <th>Bitcoin</th>
+                    <th>Litecoin</th>
+                    <th>Ethereum</th>
+                    <th>Solana</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td style="padding:12px 16px;font-weight:700;">Block time (design)</td>
+                    <td style="text-align:right;padding:12px 16px;color:var(--accent);font-weight:600;">30 s</td>
+                    <td style="text-align:right;padding:12px 16px;">10 min</td>
+                    <td style="text-align:right;padding:12px 16px;">2.5 min</td>
+                    <td style="text-align:right;padding:12px 16px;">12 s slot</td>
+                    <td style="text-align:right;padding:12px 16px;">~400 ms</td>
+                </tr>
+                <tr>
+                    <td style="padding:12px 16px;font-weight:700;">First confirmation</td>
+                    <td style="text-align:right;padding:12px 16px;color:var(--accent);font-weight:600;">~15 s avg</td>
+                    <td style="text-align:right;padding:12px 16px;">~10 min</td>
+                    <td style="text-align:right;padding:12px 16px;">2.5 min</td>
+                    <td style="text-align:right;padding:12px 16px;">~12 s</td>
+                    <td style="text-align:right;padding:12px 16px;">~1–2 s</td>
+                </tr>
+                <tr>
+                    <td style="padding:12px 16px;font-weight:700;">Strong finality</td>
+                    <td style="text-align:right;padding:12px 16px;color:var(--accent);font-weight:600;">~3 min (6 blocks)</td>
+                    <td style="text-align:right;padding:12px 16px;">~60 min</td>
+                    <td style="text-align:right;padding:12px 16px;">15 min</td>
+                    <td style="text-align:right;padding:12px 16px;">~13 min</td>
+                    <td style="text-align:right;padding:12px 16px;">~13 s</td>
+                </tr>
+                <tr>
+                    <td style="padding:12px 16px;font-weight:700;">Throughput cap</td>
+                    <td style="text-align:right;padding:12px 16px;color:var(--accent);font-weight:600;">~26k tx/day</td>
+                    <td style="text-align:right;padding:12px 16px;">~7 TPS</td>
+                    <td style="text-align:right;padding:12px 16px;">~56 TPS</td>
+                    <td style="text-align:right;padding:12px 16px;">~15–20 TPS</td>
+                    <td style="text-align:right;padding:12px 16px;">1k–4k TPS</td>
+                </tr>
+                <tr>
+                    <td style="padding:12px 16px;font-weight:700;">Consensus</td>
+                    <td style="text-align:right;padding:12px 16px;color:var(--accent);font-weight:600;">PoW (CrystalHash)</td>
+                    <td style="text-align:right;padding:12px 16px;">PoW SHA-256</td>
+                    <td style="text-align:right;padding:12px 16px;">PoW Scrypt</td>
+                    <td style="text-align:right;padding:12px 16px;">PoS</td>
+                    <td style="text-align:right;padding:12px 16px;">PoH + PoS</td>
+                </tr>
+                <tr>
+                    <td style="padding:12px 16px;font-weight:700;">Miner hardware</td>
+                    <td style="text-align:right;padding:12px 16px;color:var(--accent);font-weight:600;">$5 ESP32 board</td>
+                    <td style="text-align:right;padding:12px 16px;">ASIC farm</td>
+                    <td style="text-align:right;padding:12px 16px;">ASIC rig</td>
+                    <td style="text-align:right;padding:12px 16px;">Staked server</td>
+                    <td style="text-align:right;padding:12px 16px;">Datacenter</td>
+                </tr>
+                <tr>
+                    <td style="padding:12px 16px;font-weight:700;">Miner power draw</td>
+                    <td style="text-align:right;padding:12px 16px;color:var(--accent);font-weight:600;">~1.2 W</td>
+                    <td style="text-align:right;padding:12px 16px;">~3,000 W / unit</td>
+                    <td style="text-align:right;padding:12px 16px;">~1,000 W / unit</td>
+                    <td style="text-align:right;padding:12px 16px;">Modest</td>
+                    <td style="text-align:right;padding:12px 16px;">High</td>
+                </tr>
+                <tr>
+                    <td style="padding:12px 16px;font-weight:700;">Payments without internet</td>
+                    <td style="text-align:right;padding:12px 16px;color:var(--accent);font-weight:600;">YES — ESP-NOW mesh relay</td>
+                    <td style="text-align:right;padding:12px 16px;">No</td>
+                    <td style="text-align:right;padding:12px 16px;">No</td>
+                    <td style="text-align:right;padding:12px 16px;">No</td>
+                    <td style="text-align:right;padding:12px 16px;">No</td>
+                </tr>
+            </tbody>
+        </table>
+        </div>
+    </section>
+
+    <!-- Where it wins / loses -->
+    <section>
+        <h2>Where Quartz wins — and where it doesn't</h2>
+        <p><strong>Wins:</strong> the hardware barrier ($5 board vs an ASIC farm), the power bill (~1.2W — a year of mining costs less than one Bitcoin block's electricity), onboarding (web-flash a board in five minutes), and the one line nothing else has: <strong>payments that relay over ESP-NOW mesh with no internet</strong>.</p>
+        <p><strong>Doesn't (yet):</strong> throughput cap, a single-node testnet, and an unproven security model. Quartz isn't chasing Solana's TPS — the pitch is "pay from a $5 board in a field with no signal," and the comparison above shows what that costs: nothing.</p>
+    </section>
+
+    </div>
+
+    <!-- Footer -->
+    <footer>
+        <div class="container">
+            <p>🔮 Quartz (QZ) · MIT License · No premine · No ICO · No dev fund · <a href="https://github.com/saasclawai-org/quartz" style="color: var(--muted);">GitHub</a> · <a href="/terms.html" style="color: var(--muted);">Terms &amp; Disclaimers</a></p>
+            <p style="margin-top: 8px; font-size: 12px;">1.2W per node · Solar-powered · Off-grid mining · $5 entry cost</p>
+            <p style="margin-top: 12px; font-size: 11px; color: var(--muted); max-width: 600px;">Quartz is a decentralized, open-source protocol. No entity controls, issues, or redeems QZ. This website provides information and non-custodial tools only. Nothing here is financial advice. QZ has no guaranteed value.</p>
+        </div>
+    </footer>
+
+<script>
+async function loadStats(){
+  try {
+    const [info, miners] = await Promise.all([
+      fetch('/api/v1/info').then(r => r.json()),
+      fetch('/api/v1/miners/active').then(r => r.json())
+    ]);
+    document.getElementById('st-height').textContent = info.height.toLocaleString('en-US');
+    document.getElementById('st-diff').textContent = info.difficulty;
+    document.getElementById('st-hash').textContent = (info.network_hashrate_est || info.total_hashrate) + ' H/s';
+    document.getElementById('st-miners').textContent = miners.count;
+    document.getElementById('st-target').textContent = info.block_time + ' s';
+  } catch (e) { /* node unreachable — leave placeholders */ }
+}
+loadStats();
+setInterval(loadStats, 15000);
+</script>
+</body>
+</html>

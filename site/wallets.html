@@ -29,6 +29,7 @@
           <a href="/iot.html" style="color:#00d4aa;font-weight:600">IoT</a>
           <a href="/meshtastic.html" style="color:#00d4aa;font-weight:600">Meshtastic</a>
           <a href="/tokenomics.html">Tokenomics</a>
+          <a href="/liquidity.html" style="color:#00d4aa;font-weight:600">Liquidity</a>
           <a href="/agents.html">Agents</a>
           <a href="/tenets.html" style="color:#00d4aa;font-weight:600">Tenets</a>
           <a href="/lessons.html" style="color:#00d4aa;font-weight:600">Lessons</a>
@@ -37,7 +38,7 @@
           <a href="/quantum-safe-cryptocurrency.html" style="color:#f59e0b;font-weight:600">Quantum</a>
           <a href="/metrics.html" style="color:#00d4aa;font-weight:600">Metrics</a><a href="/network.html" style="color:#00d4aa;font-weight:600">Network</a><a href="/bridge.html" style="color:#ff6b35;font-weight:600">Bridge</a>
           <a href="/demos/">Demos</a><a href="/explorer/">Explorer</a><a href="/names.html">Names</a>
-          <a href="/wallet/">Wallet</a>
+          <a href="/wallet/">Wallet</a><a href="/wallets.html">Create</a>
           <a href="/download.html">Download</a><a href="/flash.html">Flasher</a><a href="/node.html">Node</a>
       <a href="/setup.html" style="color:#00d4aa;font-weight:600">Setup</a>
         </div>
@@ -122,6 +123,23 @@ print([int(b) for b in entropy])
             </div>
 
             <div class="warnbox"><strong>Brain wallets — technically possible, practically dangerous.</strong> Any 12 checksum-valid words derive a valid wallet deterministically, so a "memorable phrase" wallet works. But humans pick predictable words, and attackers enumerate likely combinations at billions of guesses per second. If you insist on a brain wallet, use the <strong>optional passphrase</strong> as a second factor — the PBKDF2 salt includes it, so words + secret passphrase is meaningfully stronger than words alone. Still: dice beats memory.</div>
+        </section>
+
+        <section>
+            <h2>Why the numbers matter</h2>
+            <p class="section-subtitle">The math behind "never compose a mnemonic yourself."</p>
+            <div class="card">
+                <p><strong>Collisions are not a concern.</strong> Ed25519 keys have ~2^251 possible values — a 50% chance of any two people on Earth ever sharing a key requires roughly 2^125 wallets, a number no population of wallets approaches. Address collisions (SHA-256 truncated to 160 bits) become likely only past ~2^80 addresses, and even a collided address never lets anyone spend — theft requires the private key. Both layers are cryptographically negligible <em>provided the entropy is genuine</em>.</p>
+                <p><strong>Low entropy is the only real attack.</strong> "Hackable" isn't a fixed set of wallets — it's whatever an attacker can enumerate before the electricity stops paying for itself. Globally, watchers can sweep on the order of 10^18–10^20 candidate mnemonics per year. That means:</p>
+                <ul>
+                    <li>Effective entropy below ~2^40 (memorable phrases, human-picked words): <strong>swept in minutes</strong>.</li>
+                    <li>2^48–2^56 (song lyrics, quotes, dictionary patterns): swept <strong>annually</strong> by persistent attackers — people have lost funds exactly this way.</li>
+                    <li>2^64: the edge of current global capability, and the boundary creeps up ~1 bit every 2 years as hardware gets cheaper.</li>
+                    <li>2^128 (genuine dice or urandom): unreachable — by a margin no engineering effort closes.</li>
+                </ul>
+                <p>Watch scripts run continuously on every public chain, checking addresses derived from likely phrases and sweeping any deposit within minutes. A human-composed mnemonic is visible to them before it's visible to you.</p>
+            </div>
+            <div class="goodbox"><strong>Rule of thumb:</strong> if you <em>chose</em> your words, the wallet is already compromised — even if nobody has noticed yet. If you <em>rolled</em> them, the math is on your side.</div>
         </section>
 
         <section>

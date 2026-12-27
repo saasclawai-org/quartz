@@ -34,4 +34,9 @@
   <url><loc>https://quartzchain.net/demos/llm.html</loc><lastmod>2026-09-05</lastmod><priority>0.5</priority></url>
   <url><loc>https://quartzchain.net/demos/paywall.html</loc><lastmod>2026-08-31</lastmod><priority>0.5</priority></url>
   <url><loc>https://quartzchain.net/demos/relay.html</loc><lastmod>2026-09-05</lastmod><priority>0.5</priority></url>
-<url><loc>https://quartzchain.net/metrics.html</loc><lastmod>2026-12-09</lastmod><priority>0.8</priority></url></urlset>
+<url><loc>https://quartzchain.net/metrics.html</loc><lastmod>2026-12-09</lastmod><priority>0.8</priority></url>  <url><loc>https://quartzchain.net/relay-compensation.html</loc><lastmod>2026-12-16</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/provenance.html</loc><lastmod>2026-12-16</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/lessons.html</loc><lastmod>2026-12-17</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/tenets.html</loc><lastmod>2026-12-17</lastmod><priority>0.8</priority></url>
+  <url><loc>https://quartzchain.net/liquidity.html</loc><lastmod>2026-12-22</lastmod><priority>0.8</priority></url>
+</urlset>

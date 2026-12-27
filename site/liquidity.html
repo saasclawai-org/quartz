@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Quartz Path to Liquidity — Prerequisites, Not Promises</title>
+    <meta name="description" content="Quartz (QZ) liquidity path: the honest, conditions-based sequence from testnet utility to real-world liquidity — distribution gates, controlled emission, quarry release limits, and what must be true before markets exist.">
+    <link rel="stylesheet" href="/css/quartz.css">
+    <style>
+        .warnbox { background: rgba(245,158,11,.08); border: 1px solid rgba(245,158,11,.35); border-left: 4px solid #f59e0b; padding: 18px 22px; border-radius: 10px; margin: 24px 0; }
+        .goodbox { background: rgba(0,166,126,.08); border: 1px solid rgba(0,166,126,.35); border-left: 4px solid var(--accent); padding: 18px 22px; border-radius: 10px; margin: 24px 0; }
+        .badbox { background: rgba(214,69,69,.08); border: 1px solid rgba(214,69,69,.35); border-left: 4px solid #d64545; padding: 18px 22px; border-radius: 10px; margin: 24px 0; }
+        ol li, ul li { margin-bottom: 8px; }
+        .phase { border-left: 4px solid var(--accent); margin: 24px 0; padding-left: 20px; }
+        .phase h3 { margin-top: 0; }
+        .phase .gate { font-family: var(--mono); font-size: .85rem; color: var(--accent); margin-top: 10px; }
+        .phase .gate::before { content: "GATE: "; color: var(--muted); }
+        table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+        th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; font-size: .92rem; }
+        th { color: var(--accent); font-weight: 600; }
+    </style>
+<script>window.fathom = window.fathom || {q: [["set","siteId","to1b70cl"],["trackPageview"]]};</script><script src="https://analytics.saasclaw.ai/tracker.js" defer id="fathom-script"></script></head>
+<body>
+    <div class="crystal-bg"></div>
+
+    <nav class="quartz-nav">
+      <div class="quartz-nav-inner">
+        <a href="/" class="quartz-nav-logo">🔮 Quartz</a>
+        <button class="quartz-nav-toggle" onclick="this.classList.toggle('open');this.parentElement.querySelector('.quartz-nav-links').classList.toggle('open')" aria-label="Menu"><span></span><span></span></button><div class="quartz-nav-links">
+          <a href="/hardware.html">Hardware</a>
+          <a href="/mining.html">Mining</a>
+          <a href="/energy.html">Energy</a>
+          <a href="/iot.html" style="color:#00d4aa;font-weight:600">IoT</a>
+          <a href="/meshtastic.html" style="color:#00d4aa;font-weight:600">Meshtastic</a>
+          <a href="/tokenomics.html">Tokenomics</a>
+          <a href="/liquidity.html" style="color:#00d4aa;font-weight:600">Liquidity</a>
+          <a href="/agents.html">Agents</a>
+          <a href="/tenets.html" style="color:#00d4aa;font-weight:600">Tenets</a>
+          <a href="/lessons.html" style="color:#00d4aa;font-weight:600">Lessons</a>
+          <a href="/provenance.html" style="color:#00d4aa;font-weight:600">Provenance</a>
+          <a href="/security.html">Security</a>
+          <a href="/quantum-safe-cryptocurrency.html" style="color:#f59e0b;font-weight:600">Quantum</a>
+          <a href="/metrics.html" style="color:#00d4aa;font-weight:600">Metrics</a><a href="/network.html" style="color:#00d4aa;font-weight:600">Network</a><a href="/bridge.html" style="color:#ff6b35;font-weight:600">Bridge</a>
+          <a href="/demos/">Demos</a><a href="/explorer/">Explorer</a><a href="/names.html">Names</a>
+          <a href="/wallet/">Wallet</a><a href="/wallets.html">Create</a>
+          <a href="/download.html">Download</a><a href="/flash.html">Flasher</a><a href="/node.html">Node</a>
+      <a href="/setup.html" style="color:#00d4aa;font-weight:600">Setup</a>
+        </div>
+      </div>
+    </nav>
+
+    <div class="hero" style="padding: 80px 24px 50px;">
+        <h1>Path to Liquidity</h1>
+        <p class="tagline">The conditions-based sequence from testnet utility to real-world liquidity. Gates, not promises — each phase opens only when the one before it is measurably true.</p>
+        <p class="tagline" style="font-size:.95rem;color:var(--muted);">Nothing on this page is an offering, a listing announcement, or financial advice. QZ has no guaranteed value.</p>
+    </div>
+
+    <div class="container" style="max-width: 900px; margin: 0 auto; padding: 0 24px 80px;">
+
+        <section>
+            <h2>The principle</h2>
+            <p class="section-subtitle">Why this page reads like a checklist instead of a roadmap with dates.</p>
+            <div class="card">
+                <p>Most chains promise liquidity on a schedule: listing announcements, market-maker deals, TGE hype. Quartz inverts that — <strong>liquidity is a consequence of distribution, not a substitute for it.</strong> The whitepaper commits to this explicitly: <em>"No exchange listings until hashrate is distributed across 100+ independent devices"</em> (§Known Risks, 51% mitigation). A market that forms before the network can defend itself just imports the attack: concentrated coins, thin books, and a liquidity death spiral the moment the first holder blinks (§11).</p>
+                <p>So the path below is a sequence of <strong>gates</strong> — each one a measurable property of the network, checked on-chain, not a date on a calendar. Some gates may take months; none are skip-able, because each exists to prevent a specific, documented failure mode.</p>
+            </div>
+            <div class="warnbox"><strong>Legal framing matters as much as the engineering.</strong> Quartz markets utility — mesh payments, device attestation, inference settlement — never profit expectation. No ICO, no premine, no dev fund, no yield promises. This page describes network mechanics; it does not solicit investment. QZ is a utility asset for device economics from day one, and the sequencing below is designed to keep it that way.</div>
+        </section>
+
+        <section>
+            <h2>Phase 0 — Where we are (testnet, live)</h2>
+            <div class="phase">
+                <h3>Working network, real coins, no market</h3>
+                <p>Testnet is live and healthy: PoW blocks at ~30s from a fleet of ESP32-class boards, independent replay audits of the full chain, real Ed25519 signature enforcement, a signed OTA pipeline, and an inference marketplace loop (escrow → attested result → payout) exercised end-to-end. Supply enters circulation at the known maximum rate — 42 QZ/block, halving every 210,000 blocks, 42M total, 0% premine beyond a 50 QZ faucet genesis allocation.</p>
+                <p>There is currently <strong>no market for QZ of any kind</strong> — no listing, no DEX pool, no OTC desk, no wrapper. That is a deliberate state, not an oversight.</p>
+                <div class="gate">exit condition: none — this is the floor everything builds on</div>
+            </div>
+        </section>
+
+        <section>
+            <h2>Phase 1 — Utility demand before price discovery</h2>
+            <div class="phase">
+                <h3>Make QZ worth spending before it's worth selling</h3>
+                <p>Liquidity built on speculation dries up; liquidity built on usage persists. The demand layer comes first:</p>
+                <ul>
+                    <li><strong>Device economics</strong> — QZ pays for mesh relay bandwidth, sensor data feeds, and attested inference. Every service a device provides is a reason someone else needs QZ.</li>
+                    <li><strong>Fees and names</strong> — transaction fees (10 QZ relay fee today) and on-chain names create recurring, non-speculative sinks.</li>
+                    <li><strong>L2 channels (design-stage)</strong> — the hub-and-spoke channel design targets real micropayment volume at the mesh fork. Built when demand exists, not before (the Helium lesson applies).</li>
+                </ul>
+                <div class="gate">a measurable volume of non-speculative QZ transfers per week — services being bought with QZ, on-chain</div>
+            </div>
+        </section>
+
+        <section>
+            <h2>Phase 2 — Distribution before concentration</h2>
+            <div class="phase">
+                <h3>The whitepaper's hard gate</h3>
+                <p>An exchange listing on a young chain with concentrated supply is a self-inflicted wound: one whale, one thin book, one cascade. The gate is distribution:</p>
+                <ul>
+                    <li><strong>100+ independent mining devices</strong> — the whitepaper's stated prerequisite for any listing consideration.</li>
+                    <li><strong>Hardware-bound hashrate</strong> — PUF binding means hashpower can't be rented by the minute; every miner is physical hardware someone acquired deliberately. Distribution is real, not Sybil-deep.</li>
+                    <li><strong>Geographic + ownership spread</strong> — not 100 devices in one room. Quarry registrations and PUF attestations make this verifiable on-chain.</li>
+                </ul>
+                <div class="gate">100+ independent PUF-attested devices, on-chain verifiable, across distinct owners</div>
+            </div>
+        </section>
+
+        <section>
+            <h2>Phase 3 — Controlled release before free float</h2>
+            <div class="phase">
+                <h3>The Quarry system manages sell pressure structurally</h3>
+                <p>Bitcoin miners can dump rewards straight into an exchange hot wallet. Quartz quarries can't — withdrawal is rate-limited by consensus:</p>
+                <div class="card" style="padding:0; overflow:hidden;">
+                <table>
+                    <tr><th>Parameter</th><th>Value</th></tr>
+                    <tr><td>Withdrawal window</td><td>7 days (1008 blocks)</td></tr>
+                    <tr><td>Max withdrawal</td><td>15% of quarry balance per window</td></tr>
+                    <tr><td>New quarry lockup</td><td>First week: no withdrawals at all</td></tr>
+                    <tr><td>Carry-over</td><td>None — unused allowance doesn't roll over</td></tr>
+                </table>
+                </div>
+                <p>A 1,000 QZ quarry needs ~20 weeks of consistent withdrawals to fully exit. That's not a lockup contract with a team — it's the same rule for every miner, enforced by consensus, forever. Mined supply enters circulation at a pace the market can absorb, by design, from genesis.</p>
+                <p>Emission itself decays on the halving schedule, so maximum possible daily sell pressure shrinks on a known curve — no cliff, no unlock calendar, no VC vesting dashboard.</p>
+                <div class="gate">quarry system live on mainnet; circulating supply entering hands at measured rates, not dumps</div>
+            </div>
+        </section>
+
+        <section>
+            <h2>Phase 4 — Deep, boring infrastructure first</h2>
+            <div class="phase">
+                <h3>What must exist before a market opens</h3>
+                <ul>
+                    <li><strong>Multi-node consensus</strong> — mainnet launches with multiple independent seed nodes, not one reference server. Checkpoint trust moves from founding node to distributed validation.</li>
+                    <li><strong>Hardware wallets</strong> — secure, offline-capable key storage for holders (the wallet stack exists; it hardens for mainnet).</li>
+                    <li><strong>Independent audits</strong> — the chain-integrity audit discipline running on mainnet, plus external review of consensus and the quarry rules.</li>
+                    <li><strong>Explorers and tooling</strong> — anyone can verify supply, distribution, and quarry releases without trusting us.</li>
+                </ul>
+                <div class="gate">mainnet + audits green + tooling complete</div>
+            </div>
+        </section>
+
+        <section>
+            <h2>Phase 5 — Liquidity, when the gates open</h2>
+            <div class="phase">
+                <h3>What markets we would — and wouldn't — support</h3>
+                <ul>
+                    <li><strong>Permissionless swaps first.</strong> If a community deploys a fully trustless venue (HTLC atomic swaps only — no custodial wrapping, ever), that's consistent with the bridge policy. We don't stop permissionless trade; we just don't subsidize it before the gates.</li>
+                    <li><strong>No official bridges.</strong> Wrapped QZ on other chains is a documented policy refusal — $3B+ in bridge hacks says why.</li>
+                    <li><strong>No market-making deals.</strong> No entity holds tokens for promotion; there's no treasury to pay an MM with, by design.</li>
+                    <li><strong>Listings, if ever, last.</strong> With distribution proven, controlled release running, and audits green, a listing becomes a service to holders instead of an exit for insiders. There are no insiders.</li>
+                </ul>
+                <div class="gate">none — Phase 5 is an outcome, not a milestone we schedule</div>
+            </div>
+        </section>
+
+        <section>
+            <h2>Why this sequencing survives contact with markets</h2>
+            <p class="section-subtitle">The specific failure modes each phase prevents.</p>
+            <div class="card" style="padding:0; overflow:hidden;">
+            <table>
+                <tr><th>Failure mode</th><th>Who it kills</th><th>Our gate</th></tr>
+                <tr><td>Liquidity death spiral (dump → miners quit → chain stalls)</td><td>Every mineable coin with thin liquidity</td><td>Quarry rate limits + $0.007/day mining cost floor — miners survive any price</td></tr>
+                <tr><td>51% attack via cheap rented hashpower</td><td>Young chains with listings</td><td>PUF-bound physical hashpower; 100+ device gate before listings</td></tr>
+                <tr><td>Insider dump / rug</td><td>Everything with a premine or dev fund</td><td>0% premine, 0% dev fund — no insider supply exists to dump</td></tr>
+                <tr><td>Bridge exploit</td><td>Any chain with wrapped assets</td><td>No official bridges; HTLC-only if community-built</td></tr>
+                <tr><td>Howey misclassification</td><td>Tokens marketed as investments</td><td>Utility-only framing, no yield, no profit promises — enforced structurally</td></tr>
+            </table>
+            </div>
+            <div class="goodbox"><strong>The honest summary:</strong> QZ becomes liquid when enough independent devices make the network worth using, supply enters circulation at consensus-enforced rates, and the infrastructure makes holding and verifying safe. Until every one of those is measurably true, the correct market for QZ is the one it already has — the device economy.</div>
+        </section>
+
+        <section>
+            <h2>Where to verify, not trust</h2>
+            <ul>
+                <li><a href="/tokenomics.html">Tokenomics</a> — emission schedule, supply math, halvings</li>
+                <li><a href="/explorer/">Explorer</a> — live blocks, transactions, supply</li>
+                <li><a href="/metrics.html">Metrics</a> — hashrate, device counts, network state</li>
+                <li><a href="/mining.html">Mining</a> — how devices earn, quarry economics</li>
+                <li><a href="/WHITEPAPER.md">Whitepaper</a> — §Known Risks & Mitigations, §Quarry System</li>
+            </ul>
+        </section>
+
+    </div>
+
+    <footer>
+        <div class="container">
+            <p>🔮 Quartz (QZ) · MIT License · No dev fund · No ICO · 50 QZ genesis allocation · <a href="https://github.com/saasclawai-org/quartz" style="color: var(--muted);">GitHub</a> · <a href="/terms.html" style="color: var(--muted);">Terms & Disclaimers</a></p>
+            <p style="margin-top: 8px; font-size: 12px;">Quantum-safe wallets. Hardware-bound mining. $5 entry cost.</p>
+            <p style="margin-top: 12px; font-size: 11px; color: var(--muted); max-width: 600px;">Quartz is a decentralized, open-source protocol. No entity controls, issues, or redeems QZ. This website provides information and non-custodial tools only. Nothing here is financial advice. QZ has no guaranteed value. This page describes network design principles and does not constitute a promise, plan, or solicitation regarding any market, listing, or price.</p>
+        </div>
+    </footer>
+</body>
+</html>
