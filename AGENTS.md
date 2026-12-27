@@ -17,7 +17,7 @@ A testnet PoW chain (quartzchain.net) mined by an ESP32 fleet using hardware-bou
 ## Code layout
 
 - `reference-node/testnet.py` + `reference-node/quartz/` — **the canonical node code**. Both the seed and the refnode run this file. `quartz/params.py` is the VD-3 pinned-params registry (`verify_pinned()` refuses boot on drift).
-- `tools/` — `build-pi-bundle.sh`, `quartz-cpu-miner.py` (the mining test rig), `ota-release.py` (the signed OTA releases), `chain-integrity.py` (the independent full-chain audit).
+- `tools/` — `build-pi-bundle.sh`, `quartz-cpu-miner.py` (the mining test rig), `ota-release.py` (the signed OTA releases), `chain-integrity.py` (the independent full-chain audit), `recover_variant_wallet.py` (offline recovery of wallets created on builds that used the 14-byte master-key HMAC key; tests in `tools/tests/`).
 - `docs/` — the chain-integrity report, the fleet plan, the Kolka spec.
 - `firmware-c3/` (v089.x, the OTA releases) and `firmware/` (classic boards).
 - Coordination board: **github.com/saasclawai-org/quartz-coordination#1** — findings, acks, blockers live there (the public `saasclawai-org/quartz` tracker stays for hardware/public issues).
