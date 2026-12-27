@@ -104,6 +104,12 @@ fun QuartzWalletApp() {
                         walletCreated = walletCreated,
                         onSetupMiner = {
                             scope.launch { pagerState.animateScrollToPage(0) }
+                        },
+                        // v0.2.40-ux: deleting from the Wallet tab must reset
+                        // the app state exactly like deleting from Settings
+                        onWalletDeleted = {
+                            walletCreated = false
+                            walletEpoch++
                         }
                     )
                 }
@@ -117,13 +123,20 @@ fun QuartzWalletApp() {
 }
 
 @Composable
-fun WalletScreen(walletCreated: Boolean = false, onSetupMiner: () -> Unit = {}) {
+fun WalletScreen(
+    walletCreated: Boolean = false,
+    onSetupMiner: () -> Unit = {},
+    onWalletDeleted: () -> Unit = {}
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
 
-    var hasWallet by remember { mutableStateOf(WalletStore(context).hasWallet()) }
-    var address by remember { mutableStateOf(WalletStore(context).getAddress()) }
+    // v0.2.40-ux: one remembered store instance — the delete dialog calls
+    // deleteWallet() on THIS instance so its prefs rebuild in place
+    val store = remember { WalletStore(context) }
+    var hasWallet by remember { mutableStateOf(store.hasWallet()) }
+    var address by remember { mutableStateOf(store.getAddress()) }
     var balanceSats by remember { mutableStateOf<Long?>(null) }
     var txCount by remember { mutableStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
@@ -141,6 +154,14 @@ fun WalletScreen(walletCreated: Boolean = false, onSetupMiner: () -> Unit = {}) 
     var showReceive by remember { mutableStateOf(false) }
     var showSend by remember { mutableStateOf(false) }
     var fauceting by remember { mutableStateOf(false) }
+    var showDelete by remember { mutableStateOf(false) }
+
+    /* v0.2.40-ux (audit F4): watch-only = address stored but keys not on
+     * the phone. Every address display is labelled so the miner's address
+     * is never mistaken for a phone wallet. Re-derived when address
+     * changes (create/restore/import/delete all change it). */
+    val phoneKeysLoaded = remember(address) { SoftwareWallet.load(context) != null }
+    val watchOnly = address != null && !phoneKeysLoaded
 
     // On-chain name registry
     var myName by remember { mutableStateOf<String?>(null) }
@@ -148,10 +169,10 @@ fun WalletScreen(walletCreated: Boolean = false, onSetupMiner: () -> Unit = {}) 
 
     // BLE provisioning may have created a wallet — re-check when told so
     LaunchedEffect(walletCreated) {
-        val store = WalletStore(context)
-        if (store.hasWallet()) {
+        val fresh = WalletStore(context)
+        if (fresh.hasWallet()) {
             hasWallet = true
-            address = store.getAddress()
+            address = fresh.getAddress()
         }
     }
 
@@ -219,7 +240,10 @@ fun WalletScreen(walletCreated: Boolean = false, onSetupMiner: () -> Unit = {}) 
         }
 
         // ── Wallet view ────────────────────────────────────────────
-        else -> Column(modifier = Modifier.fillMaxSize().padding(20.dp)) {
+        else -> Column(
+            modifier = Modifier.fillMaxSize().padding(20.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = QuartzCard),
@@ -264,6 +288,13 @@ fun WalletScreen(walletCreated: Boolean = false, onSetupMiner: () -> Unit = {}) 
                             )
                             Text("📋", color = QuartzAccent)
                         }
+                    }
+                    if (watchOnly) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "watch-only (keys on miner)",
+                            color = QuartzOrange, fontSize = 12.sp
+                        )
                     }
                     myName?.let {
                         Spacer(Modifier.height(8.dp))
@@ -388,6 +419,15 @@ fun WalletScreen(walletCreated: Boolean = false, onSetupMiner: () -> Unit = {}) 
                     color = QuartzMuted, fontSize = 14.sp
                 )
             }
+
+            Spacer(Modifier.height(28.dp))
+            // v0.2.40-ux (audit F7): Delete Wallet was buried at the bottom of
+            // Settings — surface it on the wallet screen too. Same confirm
+            // dialog, same store guard, same behavior.
+            OutlinedButton(
+                onClick = { showDelete = true },
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) { Text("🗑 Delete Wallet", color = QuartzOrange) }
         }
     }
 
@@ -456,7 +496,10 @@ fun WalletScreen(walletCreated: Boolean = false, onSetupMiner: () -> Unit = {}) 
             title = { Text("📥 Receive QZ") },
             text = {
                 Column {
-                    Text("Your address:", fontSize = 13.sp, color = QuartzMuted)
+                    Text(
+                        if (watchOnly) "Your address — watch-only (keys on miner):" else "Your address:",
+                        fontSize = 13.sp, color = QuartzMuted
+                    )
                     Spacer(Modifier.height(6.dp))
                     Surface(color = QuartzBg, shape = MaterialTheme.shapes.medium) {
                         Text(
@@ -508,6 +551,20 @@ fun WalletScreen(walletCreated: Boolean = false, onSetupMiner: () -> Unit = {}) 
                 myName = label
                 showNameDialog = false
                 statusMsg = "🏷 Name registered — confirming in ~30s"
+            }
+        )
+    }
+
+    // ── Delete wallet confirm — identical dialog to the Settings entry ──
+    if (showDelete) {
+        DeleteWalletDialog(
+            store = store,
+            onDismiss = { showDelete = false },
+            onDeleted = {
+                showDelete = false
+                hasWallet = false
+                address = null
+                onWalletDeleted()
             }
         )
     }
@@ -931,25 +988,52 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
     var challengeStep by remember { mutableStateOf(0) }
     var challengeInput by remember { mutableStateOf("") }
     var challengeError by remember { mutableStateOf<String?>(null) }
-    var verifyMode by remember { mutableStateOf(false) }
-    var verifyInput by remember { mutableStateOf("") }
-    var verifyResult by remember { mutableStateOf<String?>(null) }
+    // v0.2.40-ux (audit F3): standalone paper-verify state removed — a wiped
+    // board serves no seed, so the only meaningful comparison lives in the
+    // write-down challenge where the board actually serves words.
 
     // v0.2.26: on-chain stats (API-first — the main Miner view)
     val chainStats = remember { androidx.compose.runtime.mutableStateOf<SoftwareWallet.MinerStats?>(null) }
     val chainErr = remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
     val walletAddr = remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
 
+    // v0.2.40-ux (audit F4): phone-side wallet mode, refreshed each poll —
+    // watchOnly = address stored but keys not on the phone; phoneHasKeys
+    // drives the "watch-only (keys on miner)" label on the Bluetooth card
+    val watchOnly = remember { androidx.compose.runtime.mutableStateOf(false) }
+    val phoneHasKeys = remember { androidx.compose.runtime.mutableStateOf(false) }
+
     // v0.2.26: on-chain stats poller — the main Miner view, works anywhere
     val actx = androidx.compose.ui.platform.LocalContext.current
+
+    // v0.2.40-ux (audit F3): when the backup was confirmed — persisted in
+    // plain quartz_settings (NOT the wallet store) so the wiped-seed card
+    // can say "confirmed on <date>" instead of offering a dead-end verify
+    val seedConfirmedAt = remember {
+        androidx.compose.runtime.mutableStateOf(
+            actx.getSharedPreferences("quartz_settings", Context.MODE_PRIVATE)
+                .getLong("seed_confirmed_at", 0L)
+        )
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
-            val addr = SoftwareWallet.load(actx)?.third
+            val loaded = SoftwareWallet.load(actx)
+            val storeAddr = WalletStore(actx).getAddress()
+            // v0.2.40-ux (audit F4): watch-only stores the address without
+            // keys — fall back to it so the card still polls and labels
+            val addr = loaded?.third ?: storeAddr
+            watchOnly.value = loaded == null && storeAddr != null
+            phoneHasKeys.value = loaded != null
             if (addr != null) {
                 walletAddr.value = addr
                 SoftwareWallet.fetchMinerStats(addr)
                     .onSuccess { chainStats.value = it; chainErr.value = null }
                     .onFailure { chainErr.value = it.message }
+            } else {
+                walletAddr.value = null
+                chainStats.value = null
+                chainErr.value = null
             }
             kotlinx.coroutines.delay(15000)
         }
@@ -980,8 +1064,18 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
         }
         bleManager.onScanEnded = { found ->
             isScanning = false
-            statusMsg = if (found > 0) "Scan ended — tap a device to connect"
-                        else "No BLE devices found — check Location is ON and retry"
+            statusMsg = when {
+                found > 0 -> "Scan ended — tap a device to connect"
+                /* v0.2.40-ux (audit F2): miners only advertise during the
+                 * firmware's 5-minute `ble on` pairing window. An empty scan
+                 * on a previously-set-up miner is almost always a closed
+                 * window — surface the actual remedy, not a Location nag. */
+                seedWiped.value || seedConfirmedSession.value ||
+                    WalletStore(actx).hasWallet() ->
+                    "No Quartz device advertising. If this miner was set up before, " +
+                    "open its serial console and run: ble on (5-minute pairing window)"
+                else -> "No BLE devices found — check Location is ON and retry"
+            }
         }
         bleManager.onStatsUpdate = { newStats -> stats = newStats }
         bleManager.onAddressRead = { addr -> walletAddress = addr }
@@ -1005,7 +1099,13 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
         bleManager.onForgetComplete = {
             stats = null
             isConnected = false
-            statusMsg = "Bond forgotten — scanning…"
+            /* v0.2.40-ux: after a forget, tell software-wallet users how to
+             * get back to watch-only on a miner (audit follow-up) */
+            statusMsg = if (WalletStore(actx).hasWallet())
+                "Bond forgotten — scanning…\n" +
+                "Software wallet active — to switch to watch-only on a miner: " +
+                "pair the miner, then Settings → Delete Wallet."
+            else "Bond forgotten — scanning…"
             isScanning = true
             /* v0.2.40: forget must also reset the seed-backup flow — the old
              * block left seedWiped/seedWords set, so re-pairing showed "Seed
@@ -1037,34 +1137,65 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
         Spacer(Modifier.height(16.dp))
 
         // v0.2.26: ON-CHAIN — the main Miner view (API, works anywhere)
+        // v0.2.40-ux (audit F1/F6): the card is explicitly labelled as the
+        // SOFTWARE WALLET address (or watch-only) so it can't be confused
+        // with the Bluetooth miner card below. The node answers an unknown
+        // address with an all-zero stats payload — say "no miner yet"
+        // instead of "offline" over rows of zeros / a forever "loading…".
         Card(
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             colors = CardDefaults.cardColors(containerColor = QuartzCard),
             shape = MaterialTheme.shapes.large
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
+                val st = chainStats.value
+                val noMinerYet = st != null && st.blocksMined == 0 &&
+                    st.lastBlockHeight == null && st.rewardsQz == 0.0 &&
+                    st.liveHashrate == 0 && !st.online
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("🌐 On-chain", color = QuartzAccent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        when {
+                            watchOnly.value -> "🌐 On-chain — watch-only"
+                            walletAddr.value != null -> "🌐 On-chain — software wallet"
+                            else -> "🌐 On-chain"
+                        },
+                        color = QuartzAccent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+                    )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (chainStats.value?.online == true) "● online" else "○ offline",
-                        color = if (chainStats.value?.online == true) QuartzAccent else QuartzMuted,
+                        when {
+                            st?.online == true -> "● online"
+                            noMinerYet -> "○ no miner yet"
+                            else -> "○ offline"
+                        },
+                        color = if (st?.online == true) QuartzAccent else QuartzMuted,
                         fontSize = 11.sp
                     )
                 }
                 walletAddr.value?.let {
-                    Text(it, fontSize = 10.sp, color = QuartzMuted,
-                         fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    Text(
+                        if (watchOnly.value) "watch-only: $it" else it,
+                        fontSize = 10.sp, color = QuartzMuted,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                    )
                 }
-                val st = chainStats.value
-                if (st != null) {
+                if (st != null && !noMinerYet) {
                     StatRow("Blocks Mined", "${st.blocksMined}")
                     StatRow("Rewards", "%,.1f QZ".format(st.rewardsQz))
                     StatRow("Last Block", st.lastBlockHeight?.let { "#$it" } ?: "—")
                     StatRow("Live Hashrate", "${st.liveHashrate} H/s")
                     StatRow("Chain Height", "${st.chainHeight}")
                 } else {
-                    Text(chainErr.value?.let { "node: $it" } ?: "loading…", color = QuartzMuted, fontSize = 13.sp)
+                    Text(
+                        when {
+                            st != null -> "this address has no miner yet"
+                            walletAddr.value == null ->
+                                "No wallet on this phone yet — create or restore one on the Wallet tab"
+                            chainErr.value != null -> "node: ${chainErr.value}"
+                            else -> "loading…"
+                        },
+                        color = QuartzMuted, fontSize = 13.sp
+                    )
                 }
             }
         }
@@ -1140,6 +1271,14 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
                                         challengeInput = ""; challengeError = null; challengeStep++
                                         if (challengeStep >= 3) {
                                             bleManager.confirmSeedPhrase()
+                                            /* v0.2.40-ux: stamp WHEN the backup was
+                                             * confirmed (plain prefs, not the wallet
+                                             * store) — the wiped-seed card shows it */
+                                            seedConfirmedAt.value = System.currentTimeMillis()
+                                            actx.getSharedPreferences("quartz_settings", Context.MODE_PRIVATE)
+                                                .edit()
+                                                .putLong("seed_confirmed_at", seedConfirmedAt.value)
+                                                .apply()
                                             /* v0.2.34: the 3-word proof happened here — kill the
                                              * card immediately; the BLE ack races post-confirm
                                              * stack changes and stale table copies can
@@ -1181,7 +1320,14 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
             Spacer(Modifier.height(8.dp))
         }
 
-        // v0.2.27: honest state for already-confirmed miners + paper verification
+        // v0.2.27: honest state for already-confirmed miners
+        // v0.2.40-ux (audit F3): the old "Verify my paper backup" input was a
+        // dead-end here — a wiped board serves no seed words, so the only
+        // comparison reference was a session-only BLE address read (empty
+        // whenever it hadn't been read, and a MATCH silently overwrote the
+        // phone wallet). Verification now happens ONLY where the board
+        // actually serves words — the write-down challenge card above. A
+        // confirmed board gets facts, not an input it can never satisfy.
         if (seedWiped.value && seedWords.value == null) {
             Card(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -1192,66 +1338,20 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
                     modifier = Modifier.padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text("🔐 Seed already backed up", color = QuartzAccent, fontWeight = FontWeight.Bold)
+                    Text("🔐 Backup confirmed", color = QuartzAccent, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
+                    val confirmedWhen = seedConfirmedAt.value.takeIf { it > 0 }
+                        ?.let {
+                            java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                                .format(java.util.Date(it))
+                        }
+                        ?: "first setup"
                     Text(
-                        "This miner's seed was confirmed and wiped from the device — by design. " +
-                        "Your 12 paper words are the only copy, and they still control its wallet.",
+                        "This miner's backup was confirmed on $confirmedWhen — " +
+                        "its seed was wiped from BLE by design. " +
+                        "Verify is only needed on a brand-new miner.",
                         fontSize = 12.sp, color = QuartzMuted, textAlign = TextAlign.Center
                     )
-                    if (!verifyMode) {
-                        Spacer(Modifier.height(8.dp))
-                        Button(
-                            onClick = { verifyMode = true; verifyResult = null },
-                            colors = ButtonDefaults.buttonColors(containerColor = QuartzCard)
-                        ) { Text("🧾 Verify my paper backup", color = QuartzText) }
-                    } else {
-                        Spacer(Modifier.height(8.dp))
-                        androidx.compose.material3.OutlinedTextField(
-                            value = verifyInput,
-                            onValueChange = { verifyInput = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("12 words, space-separated", fontSize = 12.sp, color = QuartzMuted) }
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        val vctx = androidx.compose.ui.platform.LocalContext.current
-                        Button(
-                            onClick = {
-                                val words = verifyInput.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
-                                if (words.size != 12) {
-                                    verifyResult = "Need exactly 12 words — got ${words.size}."
-                                    return@Button
-                                }
-                                try {
-                                    val w = SoftwareWallet.restore(words)
-                                    when {
-                                        walletAddress.isEmpty() ->
-                                            verifyResult = "Miner's wallet address not read yet — reconnect and retry."
-                                        w.address == walletAddress -> {
-                                            val store = WalletStore(vctx)
-                                            if (store.hasWallet() && store.getAddress() != w.address) {
-                                                verifyResult = "✓ MATCH — these words control this miner's wallet."
-                                                conflictWallet = w
-                                            } else {
-                                                verifyResult = "✓ MATCH — these words control this miner's wallet. Imported as this phone's wallet."
-                                                SoftwareWallet.save(vctx, w)
-                                                onWalletImported()
-                                            }
-                                        }
-                                        else ->
-                                            verifyResult = "✗ NO MATCH — these words are NOT this miner's backup. Keep looking for the right paper."
-                                    }
-                                } catch (e: Exception) {
-                                    verifyResult = "Couldn't derive a wallet from those words: ${e.message}"
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = QuartzAccent)
-                        ) { Text("Verify", color = QuartzBg, fontWeight = FontWeight.Bold) }
-                        verifyResult?.let {
-                            Spacer(Modifier.height(4.dp))
-                            Text(it, fontSize = 12.sp, color = QuartzMuted, textAlign = TextAlign.Center)
-                        }
-                    }
                 }
             }
         }
@@ -1564,7 +1664,7 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
                 Column(modifier = Modifier.padding(20.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("● ", color = QuartzAccent, fontSize = 14.sp)
-                        Text("Connected", color = QuartzAccent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Connected · Bluetooth", color = QuartzAccent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Spacer(Modifier.height(16.dp))
 
@@ -1577,7 +1677,11 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
 
                     if (walletAddress.isNotEmpty()) {
                         Spacer(Modifier.height(12.dp))
-                        Text("Wallet Address", color = QuartzMuted, fontSize = 12.sp)
+                        Text(
+                            if (phoneHasKeys.value) "Wallet Address"
+                            else "Wallet Address — watch-only (keys on miner)",
+                            color = QuartzMuted, fontSize = 12.sp
+                        )
                         Text(
                             walletAddress,
                             color = QuartzText, fontSize = 11.sp,
@@ -1624,6 +1728,65 @@ fun formatUptime(seconds: Long): String {
     else "${s}s"
 }
 
+/* v0.2.40-ux (audit F7): one shared Delete-Wallet confirm dialog — the
+ * Wallet-tab entry and the Settings entry behave identically. Takes the
+ * caller's WalletStore so deleteWallet() rebuilds THAT instance's prefs
+ * (a stale sibling instance would keep reporting hasWallet() == true). */
+@Composable
+private fun DeleteWalletDialog(
+    store: WalletStore,
+    onDismiss: () -> Unit,
+    onDeleted: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var confirmText by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete wallet?") },
+        text = {
+            Column {
+                Text("This permanently removes your seed phrase and keys from this phone.", fontSize = 14.sp)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Your QZ is ONLY recoverable with your 12-word backup phrase. " +
+                    "If you don't have it written down, it will be gone forever.",
+                    color = QuartzOrange, fontSize = 14.sp
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = confirmText,
+                    onValueChange = { confirmText = it },
+                    label = { Text("Type DELETE to confirm") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    try {
+                        store.deleteWallet()
+                        onDeleted()
+                    } catch (e: Exception) {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Delete failed: ${e.message ?: e.javaClass.simpleName}",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    } finally {
+                        onDismiss()
+                    }
+                },
+                enabled = confirmText.trim() == "DELETE"
+            ) { Text("Delete", color = QuartzOrange, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
 @Composable
 fun SettingsScreen(bleManager: QuartzBLEManager, onWalletDeleted: () -> Unit = {}) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -1636,7 +1799,6 @@ fun SettingsScreen(bleManager: QuartzBLEManager, onWalletDeleted: () -> Unit = {
         mutableStateOf(prefs.getString("node_url", null) ?: legacy ?: SoftwareWallet.DEFAULT_NODE_URL)
     }
     var showConfirm by remember { mutableStateOf(false) }
-    var confirmText by remember { mutableStateOf("") }
     var deleted by remember { mutableStateOf(false) }
     var showForgetMiner by remember { mutableStateOf(false) }
     var forgetResult by remember { mutableStateOf<String?>(null) }
@@ -1787,11 +1949,7 @@ fun SettingsScreen(bleManager: QuartzBLEManager, onWalletDeleted: () -> Unit = {
         }
         Spacer(Modifier.height(12.dp))
         Button(
-            onClick = {
-                deleted = false
-                confirmText = ""
-                showConfirm = true
-            },
+            onClick = { deleted = false; showConfirm = true },
             enabled = store.hasWallet(),
             modifier = Modifier.fillMaxWidth().height(52.dp),
             colors = ButtonDefaults.buttonColors(containerColor = QuartzOrange)
@@ -1834,51 +1992,12 @@ fun SettingsScreen(bleManager: QuartzBLEManager, onWalletDeleted: () -> Unit = {
     }
 
     if (showConfirm) {
-        AlertDialog(
-            onDismissRequest = { showConfirm = false; confirmText = "" },
-            title = { Text("Delete wallet?") },
-            text = {
-                Column {
-                    Text("This permanently removes your seed phrase and keys from this phone.", fontSize = 14.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Your QZ is ONLY recoverable with your 12-word backup phrase. " +
-                        "If you don't have it written down, it will be gone forever.",
-                        color = QuartzOrange, fontSize = 14.sp
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = confirmText,
-                        onValueChange = { confirmText = it },
-                        label = { Text("Type DELETE to confirm") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        try {
-                            store.deleteWallet()
-                            deleted = true
-                            onWalletDeleted()
-                        } catch (e: Exception) {
-                            android.widget.Toast.makeText(
-                                context,
-                                "Delete failed: ${e.message ?: e.javaClass.simpleName}",
-                                android.widget.Toast.LENGTH_LONG
-                            ).show()
-                        } finally {
-                            showConfirm = false
-                            confirmText = ""
-                        }
-                    },
-                    enabled = confirmText.trim() == "DELETE"
-                ) { Text("Delete", color = QuartzOrange, fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showConfirm = false; confirmText = "" }) { Text("Cancel") }
+        DeleteWalletDialog(
+            store = store,
+            onDismiss = { showConfirm = false },
+            onDeleted = {
+                deleted = true
+                onWalletDeleted()
             }
         )
     }
