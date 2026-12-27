@@ -93,13 +93,23 @@ object QuartzCrypto {
         ByteArray(ENTROPY_BYTES).also { SecureRandom().nextBytes(it) }
 
     /** 12 words → Ed25519 private seed via SLIP-0010 (matches derive_quartz_keypair). */
-    fun privkeyFromMnemonic(words: List<String>, account: Long = 0, index: Long = 0): ByteArray {
+    /**
+     * QIP-0003: legacy=true reproduces shipped firmware v060+ derivation,
++     * whose master HMAC key was passed as 14 bytes ("ed25519 seed" 0x00 0x00 —
++     * rodata zero-padding made the off-by-two deterministic). Boards minted
++     * before the firmware fix use this path; standard wallets use legacy=false.
+     */
+    fun privkeyFromMnemonic(words: List<String>, account: Long = 0, index: Long = 0, legacy: Boolean = false): ByteArray {
         val mnemonic = words.joinToString(" ")
         val seed = pbkdf2Sha512(
             mnemonic.toByteArray(Charsets.UTF_8),
             "mnemonic".toByteArray(Charsets.UTF_8), 2048, 64
         )
-        var (k, c) = slip10Master(seed)
+        val masterKey = if (legacy)
+            "ed25519 seed".toByteArray(Charsets.UTF_8) + byteArrayOf(0, 0)
+        else
+            "ed25519 seed".toByteArray(Charsets.UTF_8)
+        var (k, c) = slip10Master(seed, masterKey)
         for (idx in listOf(44L, 789L, account, 0L, index)) {
             val (nk, nc) = slip10Child(k, c, idx or 0x8000_0000L)
             k = nk; c = nc
@@ -107,8 +117,8 @@ object QuartzCrypto {
         return k
     }
 
-    private fun slip10Master(seed: ByteArray): Pair<ByteArray, ByteArray> {
-        val i = hmacSha512("ed25519 seed".toByteArray(Charsets.UTF_8), seed)
+    private fun slip10Master(seed: ByteArray, masterKey: ByteArray): Pair<ByteArray, ByteArray> {
+        val i = hmacSha512(masterKey, seed)
         return i.copyOfRange(0, 32) to i.copyOfRange(32, 64)
     }
 

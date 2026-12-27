@@ -60,12 +60,41 @@ object SoftwareWallet {
     }
 
     /** Restore from a 12-word phrase. Throws IllegalArgumentException on bad words/checksum. */
-    fun restore(words: List<String>): NewWallet {
+    fun restore(words: List<String>, legacy: Boolean = false): NewWallet {
         val normalized = words.map { it.trim().lowercase() }
         QuartzCrypto.wordsToEntropy(normalized) // validates words + checksum
-        val priv = QuartzCrypto.privkeyFromMnemonic(normalized)
+        val priv = QuartzCrypto.privkeyFromMnemonic(normalized, legacy = legacy)
         val pub = QuartzCrypto.publicKeyFromPrivate(priv)
         return NewWallet(normalized, priv, pub, QuartzCrypto.publicKeyToAddress(pub))
+    }
+
+    /**
+     * QIP-0003 recovery: derive BOTH standard and legacy-firmware candidates,
+     * query the node for each, and prefer the one with on-chain history
+     * (balance or tx count > 0). Falls back to the standard address when both
+     * are empty. Suspends — call from a coroutine.
+     */
+    suspend fun restoreSmart(words: List<String>): NewWallet {
+        val std = restore(words, legacy = false)
+        val leg = restore(words, legacy = true)
+        if (leg.address == std.address) return std
+        val stdFunded = funded(std.address)
+        val legFunded = funded(leg.address)
+        return when {
+            legFunded && !stdFunded -> leg
+            else -> std
+        }
+    }
+
+    private suspend fun funded(address: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder().url("$NODE_URL/api/v1/address/$address").build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use false
+                val j = JSONObject(resp.body!!.string())
+                (j.optLong("balance_sats", 0) > 0) || (j.optLong("tx_count", 0) > 0)
+            }
+        } catch (_: Exception) { false }
     }
 
     fun save(context: Context, wallet: NewWallet) {

@@ -138,20 +138,7 @@ static void hmac_sha512(const uint8_t *key, size_t key_len,
  * Path: m/44'/789'/0'/0'/0'
  * All levels hardened (SLIP-0010 for Ed25519 requires hardened
  * derivation at every level).
- *
- * QIP-0003: master HMAC key has two modes.
- *  - STANDARD (spec): key = "ed25519 seed" (12 bytes). Used for all
- *    NEWLY generated wallets from the fix release onward.
- *  - LEGACY (v060+ shipped firmware): the master HMAC was called with
- *    key_len=14 over the 12-char literal — rodata zero-padding made the
- *    effective key "ed25519 seed" 0x00 0x00. Every board address minted
- *    before the fix (e.g. QsUY...) uses this path; paper-seed recovery
- *    of such boards MUST go through quartz_bip39_derive_key_legacy().
  * ============================================================ */
-static const uint8_t SLIP10_MASTER_KEY_STANDARD[12] =
-    { 'e','d','2','5','5','1','9',' ','s','e','e','d' };
-static const uint8_t SLIP10_MASTER_KEY_LEGACY[14] =
-    { 'e','d','2','5','5','1','9',' ','s','e','e','d', 0x00, 0x00 };
 
 void quartz_bip39_derive_key(const char words[12][12],
                               uint8_t privkey[32],
@@ -162,9 +149,7 @@ void quartz_bip39_derive_key(const char words[12][12],
 
     /* Step 2: master key = HMAC-SHA512("ed25519 seed", seed) */
     uint8_t master[64];
-    /* QIP-0003: was erroneously key_len=14 pre-fix; standard is 12. */
-    hmac_sha512(SLIP10_MASTER_KEY_STANDARD, sizeof(SLIP10_MASTER_KEY_STANDARD),
-                seed, 64, master);
+    hmac_sha512((const uint8_t *)"ed25519 seed", 14, seed, 64, master);
     /* master[0:32] = key, master[32:64] = chain code */
 
     uint8_t key[32];
@@ -204,48 +189,6 @@ void quartz_bip39_derive_key(const char words[12][12],
     quartz_ed25519_keypair(privkey, pubkey);
 
     /* Wipe intermediates */
-    memset(seed, 0, sizeof(seed));
-    memset(master, 0, sizeof(master));
-    memset(key, 0, sizeof(key));
-    memset(chain, 0, sizeof(chain));
-}
-
-
-/* QIP-0003: legacy derivation reproducing shipped v060+ firmware behavior
- * (HMAC key 14 bytes = "ed25519 seed" 0x00 0x00). Used ONLY for paper-seed
- * recovery of boards whose address was minted pre-fix. */
-void quartz_bip39_derive_key_legacy(const char words[12][12],
-                                    uint8_t privkey[32],
-                                    uint8_t pubkey[32]) {
-    uint8_t seed[64];
-    quartz_mnemonic_to_seed(words, seed);
-
-    uint8_t master[64];
-    hmac_sha512(SLIP10_MASTER_KEY_LEGACY, sizeof(SLIP10_MASTER_KEY_LEGACY),
-                seed, 64, master);
-
-    uint8_t key[32], chain[32];
-    memcpy(key, master, 32);
-    memcpy(chain, master + 32, 32);
-
-    uint32_t path[] = { 44 | 0x80000000, 789 | 0x80000000,
-                        0  | 0x80000000, 0  | 0x80000000,
-                        0  | 0x80000000 };
-    for (int i = 0; i < 5; i++) {
-        uint8_t data[37];
-        data[0] = 0x00;
-        memcpy(data + 1, key, 32);
-        data[33] = (path[i] >> 24) & 0xFF;
-        data[34] = (path[i] >> 16) & 0xFF;
-        data[35] = (path[i] >> 8)  & 0xFF;
-        data[36] = path[i]         & 0xFF;
-        uint8_t i_out[64];
-        hmac_sha512(chain, 32, data, 37, i_out);
-        memcpy(key, i_out, 32);
-        memcpy(chain, i_out + 32, 32);
-    }
-    memcpy(privkey, key, 32);
-    quartz_ed25519_keypair(privkey, pubkey);
     memset(seed, 0, sizeof(seed));
     memset(master, 0, sizeof(master));
     memset(key, 0, sizeof(key));
