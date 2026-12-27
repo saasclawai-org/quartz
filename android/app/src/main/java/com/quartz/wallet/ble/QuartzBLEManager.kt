@@ -54,6 +54,23 @@ class QuartzBLEManager(private val context: Context) {
 
         // Standard Client Characteristic Configuration Descriptor (CCCD)
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        /* 2026-12-27 audit (LOW-5): stats = four little-endian uint32 = 16 bytes.
+         * A shorter/absent value (malformed or hostile device, truncated read) used
+         * to throw BufferUnderflowException from the callbacks and crash the app —
+         * it is now simply "no stats" (null) and the caller skips the update.
+         * Lives in the companion, not the instance, so it is unit-testable without
+         * Android classes (the instance needs a real Context). */
+        internal fun parseStats(data: ByteArray?): MiningStats? {
+            if (data == null || data.size < 16) return null
+            val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+            return MiningStats(
+                hashCount = buf.int.toLong() and 0xFFFFFFFFL,
+                hashRate = buf.int.toLong() and 0xFFFFFFFFL,
+                blocksFound = buf.int.toLong() and 0xFFFFFFFFL,
+                uptimeSeconds = buf.int.toLong() and 0xFFFFFFFFL
+            )
+        }
     }
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
@@ -844,7 +861,7 @@ class QuartzBLEManager(private val context: Context) {
             characteristic: BluetoothGattCharacteristic
         ) {
             if (characteristic.uuid == STATS_UUID) {
-                val stats = parseStats(characteristic.value)
+                val stats = parseStats(characteristic.value) ?: return
                 Log.i(TAG, "Stats update: $stats H/s, blocks=${stats.blocksFound}")
                 onStatsUpdate?.invoke(stats)
             }
@@ -857,7 +874,7 @@ class QuartzBLEManager(private val context: Context) {
             value: ByteArray
         ) {
             if (characteristic.uuid == STATS_UUID) {
-                val stats = parseStats(value)
+                val stats = parseStats(value) ?: return
                 Log.i(TAG, "Stats update: $stats H/s, blocks=${stats.blocksFound}")
                 onStatsUpdate?.invoke(stats)
             }
@@ -935,7 +952,7 @@ class QuartzBLEManager(private val context: Context) {
                 STATS_UUID -> {
                     /* v0.2.25: stats by polling — the firmware never sends
                      * periodic notifications, so the poller reads this char */
-                    val stats = parseStats(data)
+                    val stats = parseStats(data) ?: return
                     Log.i(TAG, "Stats (polled): $stats H/s, blocks=${stats.blocksFound}")
                     onStatsUpdate?.invoke(stats)
                 }
@@ -1014,7 +1031,7 @@ class QuartzBLEManager(private val context: Context) {
                 }
                 STATS_UUID -> {
                     /* v0.2.25: stats by polling (new API path) */
-                    val stats = parseStats(value)
+                    val stats = parseStats(value) ?: return
                     Log.i(TAG, "Stats (polled): $stats H/s, blocks=${stats.blocksFound}")
                     onStatsUpdate?.invoke(stats)
                 }
@@ -1165,16 +1182,6 @@ class QuartzBLEManager(private val context: Context) {
     } catch (e: Exception) {
         Log.w(TAG, "Relay JSON parse failed: ${e.message}")
         null
-    }
-
-    private fun parseStats(data: ByteArray): MiningStats {
-        val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
-        return MiningStats(
-            hashCount = buf.int.toLong() and 0xFFFFFFFFL,
-            hashRate = buf.int.toLong() and 0xFFFFFFFFL,
-            blocksFound = buf.int.toLong() and 0xFFFFFFFFL,
-            uptimeSeconds = buf.int.toLong() and 0xFFFFFFFFL
-        )
     }
 
     fun isConnected(): Boolean = connectedGatt != null

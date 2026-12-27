@@ -262,6 +262,17 @@ fun PinEntryScreen(
 private const val MAX_FAILS_BEFORE_LOCK = 5
 private const val LOCK_SECONDS = 30
 
+/* 2026-12-27 audit (MEDIUM-2): the count and the lock used to be `remember`ed
+ * inside WalletPinDialog, so Cancel / tapping outside (which drops the dialog)
+ * reset them to zero — 4 wrong PINs, two taps, repeat, and the lock never came.
+ * They now live here for the life of the app process; the dialog seeds its local
+ * state from this object and writes every change back. Not persisted on purpose
+ * (a process kill still resets it — that is a larger change, not made here). */
+private object PinLockout {
+    var failedAttempts = 0
+    var lockedUntilMs = 0L
+}
+
 @Composable
 fun WalletPinDialog(
     mode: WalletPinMode,
@@ -275,8 +286,9 @@ fun WalletPinDialog(
     var confirmPin by remember { mutableStateOf("") }
     var stage by remember { mutableStateOf(if (mode == WalletPinMode.SET) 1 else 0) } // SET: 1=enter,2=confirm
     var error by remember { mutableStateOf<String?>(null) }
-    var fails by remember { mutableStateOf(0) }
-    var lockUntil by remember { mutableStateOf(0L) }
+    // Seeded from the process-wide lockout so dismissing the dialog cannot reset it
+    var fails by remember { mutableStateOf(PinLockout.failedAttempts) }
+    var lockUntil by remember { mutableStateOf(PinLockout.lockedUntilMs / 1000) }
     var nowSec by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
 
     // Lockout ticker
@@ -310,12 +322,16 @@ fun WalletPinDialog(
         when (mode) {
             WalletPinMode.VERIFY -> {
                 if (store.verifyPin(pin)) {
+                    PinLockout.failedAttempts = 0   // PIN proven — forget earlier typos
                     onDone(pin)
                 } else {
                     fails++
+                    PinLockout.failedAttempts = fails
                     if (fails >= MAX_FAILS_BEFORE_LOCK) {
                         lockUntil = System.currentTimeMillis() / 1000 + LOCK_SECONDS
+                        PinLockout.lockedUntilMs = lockUntil * 1000
                         fails = 0
+                        PinLockout.failedAttempts = 0
                         error = "Too many wrong attempts — locked ${LOCK_SECONDS}s"
                     } else {
                         error = "Wrong PIN — ${MAX_FAILS_BEFORE_LOCK - fails} attempt${if (MAX_FAILS_BEFORE_LOCK - fails != 1) "s" else ""} before lock"

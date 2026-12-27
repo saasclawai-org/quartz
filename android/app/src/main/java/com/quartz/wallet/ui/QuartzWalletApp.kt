@@ -451,7 +451,12 @@ fun WalletScreen(
                                     label = { Text("${i + 1}", fontSize = 10.sp) },
                                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
                                     modifier = Modifier.weight(1f),
-                                    singleLine = true
+                                    singleLine = true,
+                                    // 2026-12-27 audit (MEDIUM-5): typed seed words — no autocorrect,
+                                    // no suggestions/spell-check flags (a fixing keyboard rewrites words)
+                                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                        autoCorrect = false
+                                    )
                                 )
                             }
                         }
@@ -1271,7 +1276,11 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
                                 value = challengeInput,
                                 onValueChange = { challengeInput = it },
                                 modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
+                                singleLine = true,
+                                // 2026-12-27 audit (MEDIUM-5): typed seed word — see restore fields
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                    autoCorrect = false
+                                )
                             )
                             Spacer(Modifier.height(6.dp))
                             Button(
@@ -1404,7 +1413,11 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
                         onValueChange = { wifiPass = it },
                         label = { Text("WiFi password") },
                         modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
+                        singleLine = true,
+                        // 2026-12-27 audit (MEDIUM-5): the keyboard must not learn or "fix" this
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            autoCorrect = false
+                        )
                     )
                     Spacer(Modifier.height(8.dp))
                     Button(

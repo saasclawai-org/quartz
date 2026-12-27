@@ -25,6 +25,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        // 2026-12-27 audit (MEDIUM-5): block screenshots, screen recording and the
+        // recent-apps thumbnail for the WHOLE app — a wallet has no screen that is
+        // safe to capture (seed reveal, keys), so this is on always, never toggled.
+        window.setFlags(
+            android.view.WindowManager.LayoutParams.FLAG_SECURE,
+            android.view.WindowManager.LayoutParams.FLAG_SECURE
+        )
+
         // Restore user-configured node URL (Settings → Node URL).
         // v0.2.9: lives in plain "quartz_settings" — a plain handle writing into the
         // encrypted wallet file corrupted EncryptedSharedPreferences. Legacy fallback once.
