@@ -1,12 +1,12 @@
 {
   "name": "Quartz Miner",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "builds": [
     {
       "chipFamily": "ESP32",
       "parts": [
         {
-          "path": "../../downloads/quartz-esp32-merged-v08919.bin",
+          "path": "../../downloads/quartz-esp32-merged-v0902.bin",
           "offset": 0
         }
       ]
@@ -24,12 +24,12 @@
       "chipFamily": "ESP32-C3",
       "parts": [
         {
-          "path": "../../downloads/quartz-c3-merged-v08918.bin",
+          "path": "../../downloads/quartz-c3-merged-v0902.bin",
           "offset": 0
         }
       ]
     }
   ],
-  "notes": "0.5.0 (v089.19 classic / v089.18 C3): SIGNED-MANIFEST OTA LAYOUT. New partition table (ota_0/ota_1 + otadata) + OTA updater + bootloader rollback. This is the ONE-TIME migration flash (full image, 0x0); wallets in the quartz NVS partition are NOT touched (image ends before 0x380000). After migration, boards self-update over WiFi from their node's /api/v1/ota/manifest.",
+  "notes": "0.5.1 (v090.2 classic / v090.2 C3): CAL1 RECEIPT DISPLAY FILTER + scheme-aware eFuse provisioning. v090.2: board-side mail poll now skips QIP-0001 'CAL1' calibration receipts (no more 'MAIL from : CAL1O5...' garbage on the display; receipts still flow to node-side verification). Reads CODING_SCHEME at provision time and branches the key layout (NONE=32B/blk, 3/4=24B/blk split, REPEAT=16B/blk split; classic+REPEAT fails LOUDLY instead of burning). v090 layout: KEY0=pubkey hash, KEY1=device key; legacy v089 boards (key in KEY0) detected and served unchanged \u2014 re-provision is idempotent. Boot serial + BLE GATT 0A0F report scheme/layout/purpose/write-protect per board. Full image, 0x0; erase_flash first is fine \u2014 wallets in the quartz NVS partition are NOT touched (image ends before 0x380000).",
   "new_install_prompt_erase": false
 }
