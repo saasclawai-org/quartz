@@ -149,7 +149,13 @@ void quartz_bip39_derive_key(const char words[12][12],
 
     /* Step 2: master key = HMAC-SHA512("ed25519 seed", seed) */
     uint8_t master[64];
-    hmac_sha512((const uint8_t *)"ed25519 seed", 14, seed, 64, master);
+    /* 2026-12-27: the length was 14 for a 12-character key. Whether that was harmless
+     * depended on the bytes the linker placed after this literal: a zero in most
+     * builds, but the first letter of the word list in classic v089.46+ OTA and
+     * v090.x builds, which therefore derive a different wallet from the same words.
+     * Exactly 12 is the standard and what every other implementation passes; for
+     * zero-padded builds this changes nothing. */
+    hmac_sha512((const uint8_t *)"ed25519 seed", sizeof("ed25519 seed") - 1, seed, 64, master);
     /* master[0:32] = key, master[32:64] = chain code */
 
     uint8_t key[32];
