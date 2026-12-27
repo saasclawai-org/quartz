@@ -136,6 +136,40 @@ def _client_ip(handler):
             continue          # absent or not an IP address: try the next source
     return peer
 
+def _record_relay_edge(chain, finder, relayer):
+    """Record one ACCEPTED relayed find (finder ← relayer) for the mesh graph.
+
+    2026-12-27: called only after a relayed block has passed accept_block.
+    The mesh-relay compensator pays 0.84 QZ per relayer per block height
+    from these edges, so a relayed find that fails the check must never
+    be recorded (it used to be, before the check, and was paid for).
+    Never raises: the graph is best-effort, as before."""
+    try:
+        if not (finder and relayer):
+            return
+        edges = getattr(chain, 'relay_edges', None)
+        if edges is None:
+            edges = chain.relay_edges = {}
+        now = time.time()
+        if len(edges) > _MESH_EDGE_MAX:
+            for key in [kk for kk, e in edges.items()
+                        if now - e['last_ts'] > _MESH_EDGE_TTL_S]:
+                edges.pop(key, None)
+        fk = finder.encode()[:6].hex()
+        rk = relayer.encode()[:6].hex()
+        e = edges.get((fk, rk))
+        if e is None and len(edges) < _MESH_EDGE_MAX:
+            e = edges[(fk, rk)] = {
+                'finder': finder, 'relayer': relayer,
+                'count': 0, 'last_ts': now, 'last_height': None}
+        if e is not None:
+            e['count'] += 1
+            e['last_ts'] = now
+            e['last_height'] = len(chain.blocks)
+    except Exception:
+        pass
+
+
 # 2026-12-27: cap on any POST body, refused with 413 before it is read.
 # The largest legitimate body is about 2 KB: nodes/register truncates its
 # miner list at 2000 characters, an inference request carries a 784-byte
@@ -3220,35 +3254,6 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                             _vs = getattr(self.chain, '_verify_stats', None)
                             if _vs is not None:
                                 _vs['relay_submits'] = _vs.get('relay_submits', 0) + 1
-                            # 2026-12-13: record the mesh edge (finder ← relayer)
-                            # for the network graph — the observed ESP-NOW relay
-                            # path. The relayer submitted under its own wallet;
-                            # the matched template's coinbase pays the finder.
-                            try:
-                                _finder = _tpl.get('address') or ''
-                                if miner_addr and _finder:
-                                    _re = getattr(self.chain, 'relay_edges', None)
-                                    if _re is None:
-                                        _re = self.chain.relay_edges = {}
-                                    _nowe = time.time()
-                                    if len(_re) > _MESH_EDGE_MAX:
-                                        for _ek in [k for k, _ev in _re.items()
-                                                    if _nowe - _ev['last_ts'] > _MESH_EDGE_TTL_S]:
-                                            _re.pop(_ek, None)
-                                    _fk = _finder.encode()[:6].hex()
-                                    _rk = miner_addr.encode()[:6].hex()
-                                    _e = _re.get((_fk, _rk))
-                                    if _e is None and len(_re) < _MESH_EDGE_MAX:
-                                        _e = _re[(_fk, _rk)] = {
-                                            'finder': _finder, 'relayer': miner_addr,
-                                            'count': 0, 'last_ts': _nowe,
-                                            'last_height': None}
-                                    if _e is not None:
-                                        _e['count'] += 1
-                                        _e['last_ts'] = _nowe
-                                        _e['last_height'] = len(self.chain.blocks)
-                            except Exception:
-                                pass
                         from quartz.blockchain import BlockHeader as _BH
                         # Reconstruct the block from the board's SUBMITTED
                         # header — it IS the board's as-mined buffer (C3
@@ -3328,6 +3333,11 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                         else:
                             # Mirror consensus state into the legacy chain view + persist
                             self.chain.blocks = self.chain.consensus.blocks
+                            # 2026-12-27: a relayed find is counted (and compensated) only here, after the
+                            # block has passed accept_block. Until today it was recorded before the check,
+                            # so relayers were paid 0.84 QZ for finds that were then rejected.
+                            if _tpl.get('address') not in ('', (miner_addr or '')):
+                                _record_relay_edge(self.chain, _tpl.get('address') or '', miner_addr)
                             self.chain.balances = self.chain.consensus.balances
                             self.chain.current_difficulty = self.chain.consensus.current_difficulty
                             _confirmed = {t.txid for t in _block.transactions}
