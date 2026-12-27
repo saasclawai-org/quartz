@@ -11,11 +11,13 @@ This is the SEED node for the Quartz testnet. It:
 """
 
 import hashlib
+import ipaddress
 import json
 import math
 import os
 import signal
 import struct
+import tempfile
 import time
 import threading
 import collections
@@ -104,6 +106,79 @@ class IPRateLimiter:
 MSG_RATE_MIN = IPRateLimiter(10, 60)     # messages/send: 10/min per IP
 MSG_RATE_HOUR = IPRateLimiter(60, 3600)  # ...and 60/hour per IP
 PENDING_MSGS_MAX = 500                   # carrier queue cap (drains ~10/block)
+
+
+def _client_ip(handler):
+    """The address a per-IP rate limit should count a request against.
+
+    ASSUMPTION (seed deployment): the web server accepts traffic on 80 and
+    443 only from Cloudflare, which sets CF-Connecting-IP to the visitor's
+    address and overwrites any value a client sends, then proxies to the
+    node on loopback. So a loopback peer means "arrived through the web
+    server", and only then are its headers believed:
+      - CF-Connecting-IP — the visitor (set by Cloudflare);
+      - else X-Real-IP — what the web server saw ($remote_addr). That is a
+        Cloudflare edge address, shared by many visitors, when the request
+        did not arrive through Cloudflare — still better than one bucket.
+    A client that connects directly (a LAN board, a local process) is not
+    behind the web server and writes its own headers, so they are ignored
+    and its own address is used. X-Forwarded-For is never used: Cloudflare
+    APPENDS the visitor to that list, so its first value is client-chosen.
+    """
+    peer = handler.client_address[0]
+    if not (peer == '::1' or peer == '::ffff:127.0.0.1' or peer.startswith('127.')):
+        return peer
+    for name in ('CF-Connecting-IP', 'X-Real-IP'):
+        value = (handler.headers.get(name) or '').strip()
+        try:
+            return str(ipaddress.ip_address(value))
+        except ValueError:
+            continue          # absent or not an IP address: try the next source
+    return peer
+
+def _record_relay_edge(chain, finder, relayer):
+    """Record one ACCEPTED relayed find (finder ← relayer) for the mesh graph.
+
+    2026-12-27: called only after a relayed block has passed accept_block.
+    The mesh-relay compensator pays 0.84 QZ per relayer per block height
+    from these edges, so a relayed find that fails the check must never
+    be recorded (it used to be, before the check, and was paid for).
+    Never raises: the graph is best-effort, as before."""
+    try:
+        if not (finder and relayer):
+            return
+        edges = getattr(chain, 'relay_edges', None)
+        if edges is None:
+            edges = chain.relay_edges = {}
+        now = time.time()
+        if len(edges) > _MESH_EDGE_MAX:
+            for key in [kk for kk, e in edges.items()
+                        if now - e['last_ts'] > _MESH_EDGE_TTL_S]:
+                edges.pop(key, None)
+        fk = finder.encode()[:6].hex()
+        rk = relayer.encode()[:6].hex()
+        e = edges.get((fk, rk))
+        if e is None and len(edges) < _MESH_EDGE_MAX:
+            e = edges[(fk, rk)] = {
+                'finder': finder, 'relayer': relayer,
+                'count': 0, 'last_ts': now, 'last_height': None}
+        if e is not None:
+            e['count'] += 1
+            e['last_ts'] = now
+            e['last_height'] = len(chain.blocks)
+    except Exception:
+        pass
+
+
+# 2026-12-27: cap on any POST body, refused with 413 before it is read.
+# The largest legitimate body is about 2 KB: nodes/register truncates its
+# miner list at 2000 characters, an inference request carries a 784-byte
+# input as hex (1.6 KB), and the firmware's largest POST buffer is 1600
+# bytes. 64 KiB is roughly 30x that. It is deliberately small rather than
+# round and huge: validate_address() decodes base58 in quadratic time
+# (about 0.5 s of CPU for a 64 KiB argument), so this cap is also what
+# bounds that cost per request.
+MAX_POST_BODY_BYTES = 64 * 1024
 
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -1829,6 +1904,37 @@ def _load_miner_keys():
     return km
 
 
+# 2026-12-27: registration is a read-modify-write of two files that every
+# mining submit reads. The writes are serialised (ThreadingHTTPServer used
+# to let two registrations interleave) and each file is replaced whole.
+_MINER_REG_LOCK = threading.Lock()
+
+
+def _write_json_private(path, obj):
+    """Replace `path` with `obj` as JSON — atomically and privately.
+
+    Written to a temporary file in the SAME directory (so the final rename
+    never crosses filesystems), flushed, then renamed over the target:
+    a crash or a concurrent reader never sees a truncated file. The result
+    is mode 0600 whether the file is new or already existed."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or '.',
+                               prefix=os.path.basename(path) + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(obj, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.chmod(path, 0o600)
+
+
 # === The throttle (Norman's design): per-identity accepted-submission caps ===
 # Each address submits at most RATE_LIMIT_PER_HOUR accepted blocks per rolling
 # hour — board-plausible rates. A CPU fleet gets clamped to the same ceiling.
@@ -2083,7 +2189,9 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             # X-Real-IP) — without this every CF-proxied beat shares one
             # 127.0.0.1 bucket and collides with other gateways.
             # (Live-seed hotfix 2026-12-15, folded into the repo.)
-            _client = self.headers.get('X-Real-IP') or self.client_address[0]
+            # v2026-12-27: _client_ip prefers CF-Connecting-IP — X-Real-IP is
+            # the Cloudflare edge, so many visitors still shared a bucket.
+            _client = _client_ip(self)
             if _now - _rate.get(_client, 0) < 20:
                 self.json_error(429, 'slow down')
                 return
@@ -2742,12 +2850,19 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip('/')
 
+        # 2026-12-27: body-size cap — an oversized body is refused with 413
+        # before a byte of it is read, on the local handlers and on the
+        # relay path alike (see MAX_POST_BODY_BYTES for the number).
+        content_length = int(self.headers.get('Content-Length', 0) or 0)
+        if content_length > MAX_POST_BODY_BYTES:
+            self.json_error(413, f"Request body too large (limit {MAX_POST_BODY_BYTES} bytes)")
+            return
+
         # Relay BEFORE reading the body — _relay_request consumes it itself
         if self._should_relay(path):
             self._relay_request('POST')
             return
 
-        content_length = int(self.headers.get('Content-Length', 0))
         body = {}
         if content_length > 0:
             try:
@@ -2762,11 +2877,10 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             # v2026-12-12: rate-limited + queue-capped — the queue was
             # unbounded before (spam fills pending_msgs.json; carrier
             # slots drain at ~10/block).
-            ip = self.client_address[0]
-            if ip.startswith('127.') or ip == '::1':
-                xff = self.headers.get('X-Forwarded-For', '')
-                if xff:
-                    ip = xff.split(',')[0].strip()
+            # v2026-12-27: the client address comes from _client_ip — the
+            # first X-Forwarded-For value used to be believed, and the
+            # client chooses it.
+            ip = _client_ip(self)
             _ok, _wait = MSG_RATE_MIN.allow(ip)
             if not _ok:
                 self.json_error(429, f'Rate limit: 10 messages/min — '
@@ -2859,7 +2973,8 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 _rate = self.chain._node_reg_rate = {}
             if len(_rate) > 10000:
                 _rate.clear()
-            _client = self.headers.get('X-Real-IP') or self.client_address[0]
+            # Same rate-limit key as the GET variant above (_client_ip).
+            _client = _client_ip(self)
             if _now - _rate.get(_client, 0) < 20:
                 self.json_error(429, 'slow down')
                 return
@@ -2881,21 +2996,42 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             # already consumed, so DO NOT re-read it.)
             _addr = str(body.get('address', ''))
             _key = str(body.get('key', ''))
-            if not _addr or len(_key) != 64:
+            # 2026-12-27: the address must BE one (format + checksum; the
+            # length bound keeps the base58 decode cheap) and the key must
+            # be exactly 64 hexadecimal characters. Nothing else changes:
+            # registration stays open, no proof of hardware is required.
+            from quartz.crypto import validate_address
+            if not _addr or len(_addr) > 64 or not validate_address(_addr):
+                self.json_error(400, "valid Quartz address required")
+                return
+            if len(_key) != 64 or any(c not in '0123456789abcdefABCDEF' for c in _key):
                 self.json_error(400, "address + 64-hex key required")
                 return
-            _km = _load_miner_keys()
-            if _addr in _km and _km[_addr] != _key:
-                self.json_error(409, "Address already registered with a different key")
-                return
-            _km[_addr] = _key
-            with open(MINER_KEYS_PATH, 'w') as f:
-                json.dump(_km, f, indent=2)
-            _al = set(_load_allowed_miners())
-            if _addr not in _al:
-                _al.add(_addr)
-                with open(ALLOWED_MINERS_PATH, 'w') as f:
-                    json.dump({'addresses': sorted(_al)}, f, indent=2)
+            # One registration at a time, and each file replaced whole —
+            # two registrations at once used to interleave their writes.
+            # The key file goes first: an address is never allowlisted
+            # without its key. The loaders' caches are not edited in place;
+            # they are marked stale and re-read once the files are on disk.
+            with _MINER_REG_LOCK:
+                _km = dict(_load_miner_keys())
+                if _addr in _km and _km[_addr] != _key:
+                    self.json_error(409, "Address already registered with a different key")
+                    return
+                _km[_addr] = _key
+                _miner_keys_cache['mtime'] = None
+                _allowed_cache['mtime'] = None
+                try:
+                    _write_json_private(MINER_KEYS_PATH, _km)
+                    _al = set(_load_allowed_miners())
+                    if _addr not in _al:
+                        _write_json_private(ALLOWED_MINERS_PATH,
+                                            {'addresses': sorted(_al | {_addr})})
+                except OSError as e:
+                    print("⛏ REGISTER failed for %s (%s)" % (_addr[:16], e), flush=True)
+                    self.json_error(500, "registration could not be saved - retry")
+                    return
+                _load_miner_keys()
+                _load_allowed_miners()
             print("⛏ REGISTERED: %s (keyed gates active)" % _addr[:16], flush=True)
             self.json_response({"status": "registered", "address": _addr})
 
@@ -2938,6 +3074,7 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             if _mk:
                 _gates_hex = body.get('gates', '')
                 _passed = False
+                _dbg_gates = {}
                 try:
                     from quartz.crystal_hash import crystal_hash_firmware
                     _hb = bytes.fromhex(header_hex) if header_hex else b''
@@ -2948,14 +3085,17 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                                 _hb, int(nonce), scratchpad_size=_sz,
                                 device_key=bytes.fromhex(_mk),
                                 gate_states_out=_gates)
+                            _dbg_gates[_sz] = ''.join(_gates)[:16]
                             if ''.join(_gates) == _gates_hex.lower():
                                 _passed = True
                                 break
                 except Exception as _e:
                     print("⛏ keyed verify error: %s" % _e, flush=True)
                 if not _passed:
-                    print("⛏ SUBMIT REJECTED: keyed gate chain invalid for %s"
-                          % miner_addr[:16], flush=True)
+                    print("⛏ SUBMIT REJECTED (DEBUG): %s hdr=%s nonce=%s sub_gates=%s(%d) computed=%s"
+                          % (miner_addr[:16], (header_hex or '')[:16], nonce,
+                             (_gates_hex or '')[:16], len(_gates_hex or ''),
+                             _dbg_gates), flush=True)
                     self.json_error(403, "Gate chain verification failed")
                     return
 
@@ -3114,35 +3254,6 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                             _vs = getattr(self.chain, '_verify_stats', None)
                             if _vs is not None:
                                 _vs['relay_submits'] = _vs.get('relay_submits', 0) + 1
-                            # 2026-12-13: record the mesh edge (finder ← relayer)
-                            # for the network graph — the observed ESP-NOW relay
-                            # path. The relayer submitted under its own wallet;
-                            # the matched template's coinbase pays the finder.
-                            try:
-                                _finder = _tpl.get('address') or ''
-                                if miner_addr and _finder:
-                                    _re = getattr(self.chain, 'relay_edges', None)
-                                    if _re is None:
-                                        _re = self.chain.relay_edges = {}
-                                    _nowe = time.time()
-                                    if len(_re) > _MESH_EDGE_MAX:
-                                        for _ek in [k for k, _ev in _re.items()
-                                                    if _nowe - _ev['last_ts'] > _MESH_EDGE_TTL_S]:
-                                            _re.pop(_ek, None)
-                                    _fk = _finder.encode()[:6].hex()
-                                    _rk = miner_addr.encode()[:6].hex()
-                                    _e = _re.get((_fk, _rk))
-                                    if _e is None and len(_re) < _MESH_EDGE_MAX:
-                                        _e = _re[(_fk, _rk)] = {
-                                            'finder': _finder, 'relayer': miner_addr,
-                                            'count': 0, 'last_ts': _nowe,
-                                            'last_height': None}
-                                    if _e is not None:
-                                        _e['count'] += 1
-                                        _e['last_ts'] = _nowe
-                                        _e['last_height'] = len(self.chain.blocks)
-                            except Exception:
-                                pass
                         from quartz.blockchain import BlockHeader as _BH
                         # Reconstruct the block from the board's SUBMITTED
                         # header — it IS the board's as-mined buffer (C3
@@ -3222,6 +3333,11 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                         else:
                             # Mirror consensus state into the legacy chain view + persist
                             self.chain.blocks = self.chain.consensus.blocks
+                            # 2026-12-27: a relayed find is counted (and compensated) only here, after the
+                            # block has passed accept_block. Until today it was recorded before the check,
+                            # so relayers were paid 0.84 QZ for finds that were then rejected.
+                            if _tpl.get('address') not in ('', (miner_addr or '')):
+                                _record_relay_edge(self.chain, _tpl.get('address') or '', miner_addr)
                             self.chain.balances = self.chain.consensus.balances
                             self.chain.current_difficulty = self.chain.consensus.current_difficulty
                             _confirmed = {t.txid for t in _block.transactions}
@@ -3368,11 +3484,9 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 return
 
             # Client IP - nginx fronts /api, trust XFF only from loopback
-            ip = self.client_address[0]
-            if ip.startswith('127.') or ip == '::1':
-                xff = self.headers.get('X-Forwarded-For', '')
-                if xff:
-                    ip = xff.split(',')[0].strip()
+            # v2026-12-27: replaced by _client_ip (same rule as
+            # messages/send): CF-Connecting-IP, else X-Real-IP, else peer.
+            ip = _client_ip(self)
 
             ok, wait_s, scope = FAUCET_LIMIT.allow(address, ip)
             if not ok:
@@ -3760,149 +3874,12 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             self.json_error(404, "Not found")
 
     def handle_agent_decide(self, body):
-        """
-        LLM-backed agent decision endpoint.
-
-        ESP32 sends its state, node proxies to an OpenAI-compatible LLM,
-        parses the response, and returns a structured action.
-
-        Request body:
-            {
-                "device_id": "a4:cf:12:6d:a2:5c",
-                "balance": 2.3,           // QZ
-                "block_height": 1234,
-                "hashrate": 28,           // H/s
-                "temperature": 44,       // Celsius
-                "voltage_mv": 3300,      // millivolts
-                "vibration": 1200,       // raw ADC
-                "light": 2048,           // raw ADC
-                "mining_active": true,
-                "uptime_sec": 3600,
-                "blocks_found": 3,
-                "relay_state": "idle"
-            }
-
-        Response:
-            {
-                "action": "message|relay|alert|stop_mining|restart_mining|none",
-                "params": { ... },
-                "reasoning": "LLM explanation"
-            }
-        """
-        import urllib.request
-
-        # Config from environment (set in systemd / .env)
-        llm_url = os.environ.get(
-            'QUARTZ_LLM_URL',
-            'http://localhost:18789/v1/chat/completions'
-        )
-        llm_key = os.environ.get('QUARTZ_LLM_API_KEY', '')
-        llm_model = os.environ.get('QUARTZ_LLM_MODEL', 'openclaw')
-
-        device_state = body
-
-        # Build the system prompt
-        system_prompt = (
-            "You are the brain of a Quartz mining device (ESP32). "
-            "You receive the device's current state and decide what action it should take. "
-            "You must respond with ONLY valid JSON, no markdown, no explanation outside JSON.\n\n"
-            "Available actions:\n"
-            '  {"action": "none"} — do nothing, keep mining\n'
-            '  {"action": "relay", "params": {"duration_ms": 3000}} — trigger GPIO relay\n'
-            '  {"action": "message", "params": {"text": "hello world"}} — broadcast on-chain message (max 160 chars)\n'
-            '  {"action": "alert", "params": {"text": "warning text"}} — show alert on screen\n'
-            '  {"action": "stop_mining"} — stop mining\n'
-            '  {"action": "restart_mining"} — resume mining\n\n'
-            "Rules:\n"
-            "- Be conservative. Default to 'none' unless something needs attention.\n"
-            "- Temperature above 75°C is concerning. Above 85°C is critical.\n"
-            "- Voltage below 3000mV is low. Below 2800mV is critical.\n"
-            "- Don't send messages more than once per hour for the same reason.\n"
-            "- If the device has mined a block recently, a brief congratulatory message is fine.\n"
-            "- Be creative but safe. This is a demo of autonomous device agency.\n"
-        )
-
-        user_prompt = (
-            f"Device state:\n"
-            f"  Device ID: {device_state.get('device_id', 'unknown')}\n"
-            f"  Balance: {device_state.get('balance', 0)} QZ\n"
-            f"  Block height: {device_state.get('block_height', 0)}\n"
-            f"  Hashrate: {device_state.get('hashrate', 0)} H/s\n"
-            f"  Temperature: {device_state.get('temperature', 0)}°C\n"
-            f"  Voltage: {device_state.get('voltage_mv', 0)} mV\n"
-            f"  Vibration: {device_state.get('vibration', 0)}\n"
-            f"  Light level: {device_state.get('light', 0)}\n"
-            f"  Mining active: {device_state.get('mining_active', True)}\n"
-            f"  Uptime: {device_state.get('uptime_sec', 0)} seconds\n"
-            f"  Blocks found: {device_state.get('blocks_found', 0)}\n"
-            f"  Relay state: {device_state.get('relay_state', 'idle')}\n\n"
-            "What should this device do? Respond with JSON only."
-        )
-
-        # Call the LLM
-        llm_payload = {
-            "model": llm_model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            "temperature": 0.7,
-            "max_tokens": 200,
-        }
-
-        headers = {"Content-Type": "application/json"}
-        if llm_key:
-            headers["Authorization"] = f"Bearer {llm_key}"
-
-        try:
-            req = urllib.request.Request(
-                llm_url,
-                data=json.dumps(llm_payload).encode(),
-                headers=headers,
-                method='POST',
-            )
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                llm_result = json.loads(resp.read())
-
-            # Extract the text from OpenAI-compatible response
-            content = llm_result.get('choices', [{}])[0].get(
-                'message', {}
-            ).get('content', '').strip()
-
-            # Parse JSON from LLM response (handle markdown fences)
-            if content.startswith('```'):
-                # Strip markdown code fences
-                lines = content.split('\n')
-                lines = [l for l in lines if not l.startswith('```')]
-                content = '\n'.join(lines)
-
-            try:
-                action = json.loads(content)
-            except json.JSONDecodeError:
-                # LLM didn't return clean JSON — return none with reasoning
-                action = {
-                    "action": "none",
-                    "reasoning": f"LLM returned non-JSON: {content[:100]}",
-                }
-
-            self.json_response({
-                "action": action.get("action", "none"),
-                "params": action.get("params", {}),
-                "reasoning": action.get("reasoning", content[:200]),
-            })
-
-        except urllib.error.URLError as e:
-            self.json_response({
-                "action": "none",
-                "params": {},
-                "reasoning": f"LLM unavailable: {str(e)[:100]}",
-            })
-        except Exception as e:
-            self.json_response({
-                "action": "none",
-                "params": {},
-                "reasoning": f"Error: {str(e)[:100]}",
-            })
+        # 2026-12-27: REMOVED. This handler forwarded caller-written text
+        # to an LLM endpoint, with the operator's key from the environment,
+        # to anyone who could reach it — no authentication. The endpoint is
+        # gone: answer 410 and do nothing else (no prompt is built, no
+        # environment variable is read, no outbound request is made).
+        self.json_error(410, "agent/decide has been removed")
 
     def json_response(self, data, code=200):
         self.send_response(code)
@@ -4548,11 +4525,6 @@ def main():
     # Threading: a 31 MB snapshot transfer must never block a mining
     # submit (or any other request). Each connection gets its own thread;
     # the hot-swap sync already assumes concurrent handler threads.
-    # QIP-0001-era load (P2P sync + work polls + OTA GETs concurrently)
-    # overflows ThreadingHTTPServer's default listen backlog of 5: the
-    # accept queue drops SYNs under burst, which ESP32 clients observe as
-    # errno=113 ECONNABORTED / status=0 on OTA connects even when the
-    # node is otherwise reachable. Deepen the accept queue.
     class QuartzHTTPServer(ThreadingHTTPServer):
         request_queue_size = 128
 
