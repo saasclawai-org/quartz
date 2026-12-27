@@ -176,6 +176,9 @@ void quartz_entropy_to_mnemonic(const uint8_t entropy[16],
  * Pipeline: words → PBKDF2 → SLIP-0010 m/44'/789'/0'/0'/0' → Ed25519.
  * Same words produce the same key in any standard wallet.
  */
+void quartz_bip39_derive_key_legacy(const char words[12][12],
+                                    uint8_t privkey[32], uint8_t pubkey[32]);
+
 void quartz_bip39_derive_key(const char words[12][12],
                               uint8_t privkey[32],
                               uint8_t pubkey[32]);
