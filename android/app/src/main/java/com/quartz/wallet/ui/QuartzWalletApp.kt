@@ -428,12 +428,7 @@ fun WalletScreen(walletCreated: Boolean = false, onSetupMiner: () -> Unit = {}) 
                     onClick = {
                         restoreError = null
                         try {
-                            /* QIP-0003: smart restore — prefers the funded
-                             * candidate when paper words derive two addresses
-                             * (standard + legacy-firmware). */
-                            val wallet = kotlinx.coroutines.runBlocking {
-                                SoftwareWallet.restoreSmart(restoreWords)
-                            }
+                            val wallet = SoftwareWallet.restore(restoreWords)
                             SoftwareWallet.save(context, wallet)
                             hasWallet = true
                             address = wallet.address
@@ -1153,10 +1148,7 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
                                             seedWiped.value = true
                                             seedWords.value?.let { words ->
                                                 try {
-                                                    /* QIP-0003: match either derivation */
-                                                    val wStd = SoftwareWallet.restore(words)
-                                                    val wLeg = SoftwareWallet.restore(words, legacy = true)
-                                                    val w = if (store != null && store.getAddress() == wLeg.address) wLeg else wStd
+                                                    val w = SoftwareWallet.restore(words)
                                                     val store = WalletStore(wctx)
                                                     if (store.hasWallet() && store.getAddress() != w.address) {
                                                         conflictWallet = w
@@ -1231,16 +1223,11 @@ fun MinerScreen(bleManager: QuartzBLEManager, onWalletImported: () -> Unit = {})
                                     return@Button
                                 }
                                 try {
-                                    /* QIP-0003: paper words legitimately derive TWO
-                                     * addresses (standard + legacy-firmware v060+).
-                                     * Match either; import the one that matches. */
-                                    val wStd = SoftwareWallet.restore(words)
-                                    val wLeg = SoftwareWallet.restore(words, legacy = true)
-                                    val w = if (walletAddress == wLeg.address) wLeg else wStd
+                                    val w = SoftwareWallet.restore(words)
                                     when {
                                         walletAddress.isEmpty() ->
                                             verifyResult = "Miner's wallet address not read yet — reconnect and retry."
-                                        wStd.address == walletAddress || wLeg.address == walletAddress -> {
+                                        w.address == walletAddress -> {
                                             val store = WalletStore(vctx)
                                             if (store.hasWallet() && store.getAddress() != w.address) {
                                                 verifyResult = "✓ MATCH — these words control this miner's wallet."
