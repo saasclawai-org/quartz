@@ -2938,6 +2938,7 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             if _mk:
                 _gates_hex = body.get('gates', '')
                 _passed = False
+                _dbg_gates = {}
                 try:
                     from quartz.crystal_hash import crystal_hash_firmware
                     _hb = bytes.fromhex(header_hex) if header_hex else b''
@@ -2948,14 +2949,17 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                                 _hb, int(nonce), scratchpad_size=_sz,
                                 device_key=bytes.fromhex(_mk),
                                 gate_states_out=_gates)
+                            _dbg_gates[_sz] = ''.join(_gates)[:16]
                             if ''.join(_gates) == _gates_hex.lower():
                                 _passed = True
                                 break
                 except Exception as _e:
                     print("⛏ keyed verify error: %s" % _e, flush=True)
                 if not _passed:
-                    print("⛏ SUBMIT REJECTED: keyed gate chain invalid for %s"
-                          % miner_addr[:16], flush=True)
+                    print("⛏ SUBMIT REJECTED (DEBUG): %s hdr=%s nonce=%s sub_gates=%s(%d) computed=%s"
+                          % (miner_addr[:16], (header_hex or '')[:16], nonce,
+                             (_gates_hex or '')[:16], len(_gates_hex or ''),
+                             _dbg_gates), flush=True)
                     self.json_error(403, "Gate chain verification failed")
                     return
 
@@ -4548,11 +4552,6 @@ def main():
     # Threading: a 31 MB snapshot transfer must never block a mining
     # submit (or any other request). Each connection gets its own thread;
     # the hot-swap sync already assumes concurrent handler threads.
-    # QIP-0001-era load (P2P sync + work polls + OTA GETs concurrently)
-    # overflows ThreadingHTTPServer's default listen backlog of 5: the
-    # accept queue drops SYNs under burst, which ESP32 clients observe as
-    # errno=113 ECONNABORTED / status=0 on OTA connects even when the
-    # node is otherwise reachable. Deepen the accept queue.
     class QuartzHTTPServer(ThreadingHTTPServer):
         request_queue_size = 128
 
