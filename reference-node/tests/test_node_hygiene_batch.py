@@ -152,9 +152,16 @@ def test_agent_decide_handler_only_reports_the_error():
 
 
 # ---------------------------------------------------------------------------
-# 2. POST /api/v1/messages/send — `from` must be "anonymous" or a valid address
+# 2. POST /api/v1/mining/register — validated input, atomic and private writes
+# (the batch's original section 2, a sender-name check on messages/send, was withdrawn
+#  before deploy: it would have rejected the site's own demo and firmware messages)
 # ---------------------------------------------------------------------------
 
+_KEY_A = 'ab' * 32          # 64 hex chars — a throwaway, registered with nobody
+_KEY_B = 'cd' * 32
+
+
+@pytest.fixture
 def miner_files(node_server, monkeypatch):
     """Both registry files live in tmp_path; the loaders' caches and the
     consensus key matrix are isolated from the rest of the process."""
