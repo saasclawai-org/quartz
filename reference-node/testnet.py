@@ -11,6 +11,7 @@ This is the SEED node for the Quartz testnet. It:
 """
 
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -105,6 +106,35 @@ class IPRateLimiter:
 MSG_RATE_MIN = IPRateLimiter(10, 60)     # messages/send: 10/min per IP
 MSG_RATE_HOUR = IPRateLimiter(60, 3600)  # ...and 60/hour per IP
 PENDING_MSGS_MAX = 500                   # carrier queue cap (drains ~10/block)
+
+
+def _client_ip(handler):
+    """The address a per-IP rate limit should count a request against.
+
+    ASSUMPTION (seed deployment): the web server accepts traffic on 80 and
+    443 only from Cloudflare, which sets CF-Connecting-IP to the visitor's
+    address and overwrites any value a client sends, then proxies to the
+    node on loopback. So a loopback peer means "arrived through the web
+    server", and only then are its headers believed:
+      - CF-Connecting-IP — the visitor (set by Cloudflare);
+      - else X-Real-IP — what the web server saw ($remote_addr). That is a
+        Cloudflare edge address, shared by many visitors, when the request
+        did not arrive through Cloudflare — still better than one bucket.
+    A client that connects directly (a LAN board, a local process) is not
+    behind the web server and writes its own headers, so they are ignored
+    and its own address is used. X-Forwarded-For is never used: Cloudflare
+    APPENDS the visitor to that list, so its first value is client-chosen.
+    """
+    peer = handler.client_address[0]
+    if not (peer == '::1' or peer == '::ffff:127.0.0.1' or peer.startswith('127.')):
+        return peer
+    for name in ('CF-Connecting-IP', 'X-Real-IP'):
+        value = (handler.headers.get(name) or '').strip()
+        try:
+            return str(ipaddress.ip_address(value))
+        except ValueError:
+            continue          # absent or not an IP address: try the next source
+    return peer
 
 # 2026-12-27: cap on any POST body, refused with 413 before it is read.
 # The largest legitimate body is about 2 KB: nodes/register truncates its
@@ -2125,7 +2155,9 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             # X-Real-IP) — without this every CF-proxied beat shares one
             # 127.0.0.1 bucket and collides with other gateways.
             # (Live-seed hotfix 2026-12-15, folded into the repo.)
-            _client = self.headers.get('X-Real-IP') or self.client_address[0]
+            # v2026-12-27: _client_ip prefers CF-Connecting-IP — X-Real-IP is
+            # the Cloudflare edge, so many visitors still shared a bucket.
+            _client = _client_ip(self)
             if _now - _rate.get(_client, 0) < 20:
                 self.json_error(429, 'slow down')
                 return
@@ -2811,11 +2843,10 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             # v2026-12-12: rate-limited + queue-capped — the queue was
             # unbounded before (spam fills pending_msgs.json; carrier
             # slots drain at ~10/block).
-            ip = self.client_address[0]
-            if ip.startswith('127.') or ip == '::1':
-                xff = self.headers.get('X-Forwarded-For', '')
-                if xff:
-                    ip = xff.split(',')[0].strip()
+            # v2026-12-27: the client address comes from _client_ip — the
+            # first X-Forwarded-For value used to be believed, and the
+            # client chooses it.
+            ip = _client_ip(self)
             _ok, _wait = MSG_RATE_MIN.allow(ip)
             if not _ok:
                 self.json_error(429, f'Rate limit: 10 messages/min — '
@@ -2919,7 +2950,8 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 _rate = self.chain._node_reg_rate = {}
             if len(_rate) > 10000:
                 _rate.clear()
-            _client = self.headers.get('X-Real-IP') or self.client_address[0]
+            # Same rate-limit key as the GET variant above (_client_ip).
+            _client = _client_ip(self)
             if _now - _rate.get(_client, 0) < 20:
                 self.json_error(429, 'slow down')
                 return
@@ -3453,11 +3485,9 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 return
 
             # Client IP - nginx fronts /api, trust XFF only from loopback
-            ip = self.client_address[0]
-            if ip.startswith('127.') or ip == '::1':
-                xff = self.headers.get('X-Forwarded-For', '')
-                if xff:
-                    ip = xff.split(',')[0].strip()
+            # v2026-12-27: replaced by _client_ip (same rule as
+            # messages/send): CF-Connecting-IP, else X-Real-IP, else peer.
+            ip = _client_ip(self)
 
             ok, wait_s, scope = FAUCET_LIMIT.allow(address, ip)
             if not ok:

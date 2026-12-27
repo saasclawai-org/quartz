@@ -489,3 +489,110 @@ def test_post_body_cap_leaves_ordinary_requests_alone(node_server):
     status, body = _post(url, raw=fits)
     assert status == 200 and body['status'] == 'queued'
     assert len(node_server['chain']._pending_msgs) == 1
+
+
+# ---------------------------------------------------------------------------
+# 5. One client-address rule for the per-IP rate limits
+# ---------------------------------------------------------------------------
+
+def _peer(peer, **headers):
+    class _H:
+        client_address = (peer, 40000)
+    _H.headers = headers
+    return testnet._client_ip(_H())
+
+
+class _Recorder:
+    """Stands in for a rate limiter: notes each key, answers as told."""
+    def __init__(self, answer=(True, 0)):
+        self.keys = []
+        self.answer = answer
+
+    def allow(self, *args):
+        self.keys.append(args)
+        return self.answer
+
+    def commit(self, *args):
+        self.committed = args
+
+
+def test_client_ip_prefers_cf_connecting_ip_behind_the_web_server():
+    # Through the web server the peer is loopback; Cloudflare's header names
+    # the visitor and wins over everything else.
+    assert _peer('127.0.0.1', **{'CF-Connecting-IP': '203.0.113.7',
+                                 'X-Real-IP': '172.64.0.1',
+                                 'X-Forwarded-For': '9.9.9.9, 203.0.113.7'}) == '203.0.113.7'
+    assert _peer('::1', **{'CF-Connecting-IP': '203.0.113.7'}) == '203.0.113.7'
+    assert _peer('::ffff:127.0.0.1', **{'CF-Connecting-IP': '203.0.113.7'}) == '203.0.113.7'
+    assert _peer('127.0.0.1', **{'CF-Connecting-IP': ' 2001:DB8::1 '}) == '2001:db8::1'
+
+
+def test_client_ip_falls_back_to_x_real_ip_then_the_peer():
+    for bad in ('', 'not-an-ip', '203.0.113.7, 198.51.100.1', '<script>'):
+        assert _peer('127.0.0.1', **{'CF-Connecting-IP': bad,
+                                     'X-Real-IP': '172.64.0.1'}) == '172.64.0.1', bad
+        assert _peer('127.0.0.1', **{'CF-Connecting-IP': bad,
+                                     'X-Real-IP': bad}) == '127.0.0.1', bad
+    # No usable header at all: the peer itself.
+    assert _peer('127.0.0.1') == '127.0.0.1'
+    assert _peer('::1') == '::1'
+    # X-Forwarded-For is never consulted (its first value is client-chosen).
+    assert _peer('127.0.0.1', **{'X-Forwarded-For': '9.9.9.9'}) == '127.0.0.1'
+
+
+def test_client_ip_ignores_headers_from_a_direct_client():
+    # A board or process that connects straight to the port writes its own
+    # headers; they must not choose its rate-limit bucket.
+    for peer in ('192.168.4.23', '10.0.0.8', 'fe80::1'):
+        assert _peer(peer, **{'CF-Connecting-IP': '203.0.113.7',
+                              'X-Real-IP': '172.64.0.1',
+                              'X-Forwarded-For': '9.9.9.9'}) == peer
+
+
+def test_messages_send_rate_limits_the_cf_visitor_not_the_forwarded_for(node_server,
+                                                                        monkeypatch):
+    monkeypatch.setattr(testnet, 'MSG_RATE_MIN', _Recorder())
+    monkeypatch.setattr(testnet, 'MSG_RATE_HOUR', _Recorder())
+    status, _ = _post(node_server['base'] + '/api/v1/messages/send', {'text': 'hi'},
+                      headers={'CF-Connecting-IP': '203.0.113.7',
+                               'X-Forwarded-For': '9.9.9.9, 203.0.113.7',
+                               'X-Real-IP': '172.64.0.1'})
+    assert status == 200
+    assert testnet.MSG_RATE_MIN.keys == [('203.0.113.7',)]
+    assert testnet.MSG_RATE_HOUR.keys == [('203.0.113.7',)]
+
+
+def test_faucet_rate_limits_the_cf_visitor(node_server, monkeypatch):
+    wallet = node_server['dir'] / 'faucet.json'          # never opened on this path
+    wallet.write_text('{}')
+    monkeypatch.setenv('QUARTZ_FAUCET_WALLET', str(wallet))
+    monkeypatch.setattr(testnet, 'FAUCET_LIMIT', _Recorder(answer=(False, 1, 'test')))
+    status, body = _post(node_server['base'] + '/api/v1/faucet',
+                         {'address': _address()},
+                         headers={'CF-Connecting-IP': '203.0.113.8',
+                                  'X-Forwarded-For': '9.9.9.9, 203.0.113.8',
+                                  'X-Real-IP': '172.64.0.1'})
+    assert status == 429
+    assert testnet.FAUCET_LIMIT.keys == [(_address(), '203.0.113.8')]
+
+
+@pytest.mark.parametrize('method', ['get', 'post'])
+def test_nodes_register_rate_limits_the_cf_visitor(node_server, method, monkeypatch):
+    monkeypatch.setattr(testnet, '_save_node_registry', lambda reg: None)
+    headers = {'CF-Connecting-IP': '203.0.113.9',
+               'X-Forwarded-For': '9.9.9.9, 203.0.113.9',
+               'X-Real-IP': '172.64.0.1'}
+    url = node_server['base'] + '/api/v1/nodes/register'
+    if method == 'get':
+        status, body = _get(url + '?node_id=' + 'ab' * 16 + '&role=gateway', headers)
+    else:
+        status, body = _post(url, {'node_id': 'ab' * 16, 'role': 'gateway'}, headers)
+    assert status == 200, body
+    assert list(node_server['chain']._node_reg_rate) == ['203.0.113.9']
+
+
+def test_rate_limit_numbers_are_unchanged():
+    assert (testnet.MSG_RATE_MIN.max, testnet.MSG_RATE_MIN.window) == (10, 60)
+    assert (testnet.MSG_RATE_HOUR.max, testnet.MSG_RATE_HOUR.window) == (60, 3600)
+    assert (testnet.FaucetRateLimiter.IP_MAX, testnet.FaucetRateLimiter.IP_WINDOW_S) == (5, 3600)
+    assert testnet.FaucetRateLimiter.ADDR_WINDOW_S == 86400
