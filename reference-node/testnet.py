@@ -2790,6 +2790,17 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             if len(sender) > 64 or len(recipient) > 64:
                 self.json_error(400, "from/to too long (64 chars max)")
                 return
+            # 2026-12-27: a sender that is given must be the literal
+            # "anonymous" or a valid Quartz address (format + checksum).
+            # An absent or empty `from` keeps its existing meaning. The
+            # 64-char rule above bounds what validate_address has to decode.
+            # (Local import, like the other handlers in this method: a
+            # module-level name would be shadowed by their local imports.)
+            if sender and sender != 'anonymous':
+                from quartz.crypto import validate_address
+                if not validate_address(sender):
+                    self.json_error(400, "from must be 'anonymous' or a valid Quartz address")
+                    return
 
             entry = {
                 "txid": "",  # carrier txid — filled below

@@ -26,6 +26,18 @@ class _ChainStub:
     def __init__(self):
         self._save_lock = threading.Lock()
         self.balances = {}
+        self._pending_msgs = []
+        self.node_registry = {}
+        self._node_reg_rate = {}
+
+    def save_pending_msgs(self):
+        pass
+
+
+def _address(seed_byte=b'\x01'):
+    """A syntactically valid Quartz address (throwaway, holds nothing)."""
+    from quartz.crypto import public_key_to_address
+    return public_key_to_address(bytes(seed_byte) * 32)
 
 
 @pytest.fixture
@@ -44,6 +56,9 @@ def node_server(tmp_path, monkeypatch):
     chain = _ChainStub()
     testnet.QuartzAPIHandler.chain = chain
     testnet.QuartzAPIHandler.relay_url = None  # exercise the local handlers
+    # Fresh rate limiters so no test inherits another test's events.
+    monkeypatch.setattr(testnet, 'MSG_RATE_MIN', testnet.IPRateLimiter(10, 60))
+    monkeypatch.setattr(testnet, 'MSG_RATE_HOUR', testnet.IPRateLimiter(60, 3600))
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), testnet.QuartzAPIHandler)
     server.daemon_threads = True
@@ -134,3 +149,66 @@ def test_agent_decide_handler_only_reports_the_error():
 
     assert H().handle_agent_decide({'device_id': 'x'}) is None
     assert len(seen) == 1 and seen[0][0] == 'error' and seen[0][1] == 410
+
+
+# ---------------------------------------------------------------------------
+# 2. POST /api/v1/messages/send — `from` must be "anonymous" or a valid address
+# ---------------------------------------------------------------------------
+
+def _msg(node_server, **fields):
+    return _post(node_server['base'] + '/api/v1/messages/send',
+                 {'text': 'hello', **fields})
+
+
+def test_messages_send_accepts_anonymous_and_a_valid_address(node_server):
+    good = _address()
+    assert testnet.validate_address(good)
+
+    for sender in (good, 'anonymous'):
+        status, body = _msg(node_server, **{'from': sender})
+        assert status == 200, body
+        assert body['status'] == 'queued'
+        assert node_server['chain']._pending_msgs[-1]['from'] == sender
+
+
+def test_messages_send_absent_from_still_defaults_to_anonymous(node_server):
+    status, body = _msg(node_server)
+    assert status == 200, body
+    assert node_server['chain']._pending_msgs[-1]['from'] == 'anonymous'
+
+
+_GOOD = _address()
+_BAD_FROM = [
+    ('name', 'satoshi'),                                  # free-form name
+    ('wrong-checksum', 'Q' * 34),                         # right length, no checksum
+    ('corrupted', _GOOD[:-1] + ('1' if _GOOD[-1] != '1' else '2')),
+]
+
+
+@pytest.mark.parametrize('bad', [v for _, v in _BAD_FROM],
+                         ids=[i for i, _ in _BAD_FROM])
+def test_messages_send_rejects_a_from_that_is_not_an_address(node_server, bad):
+    assert bad != 'anonymous' and not testnet.validate_address(bad)
+    status, body = _msg(node_server, **{'from': bad})
+    assert status == 400, body
+    assert 'error' in body
+    assert node_server['chain']._pending_msgs == []   # nothing was queued
+
+
+def test_messages_send_keeps_its_other_rules(node_server):
+    url = node_server['base'] + '/api/v1/messages/send'
+    status, body = _post(url, {'from': 'anonymous', 'text': ''})
+    assert status == 400 and 'Missing text' in body['error']
+    status, body = _post(url, {'from': 'anonymous', 'text': 'x' * 161})
+    assert status == 400 and 'too long' in body['error']
+    status, body = _post(url, {'from': 'f' * 65, 'text': 'x'})
+    assert status == 400 and 'too long' in body['error']
+    assert node_server['chain']._pending_msgs == []
+
+
+def test_messages_send_empty_from_is_treated_as_absent(node_server):
+    # Firmware posts "from":"" when it has no sender name; that keeps
+    # working exactly as before (stored empty, as it always was).
+    status, body = _msg(node_server, **{'from': ''})
+    assert status == 200, body
+    assert node_server['chain']._pending_msgs[-1]['from'] == ''
