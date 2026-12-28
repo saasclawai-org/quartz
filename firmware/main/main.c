@@ -71,6 +71,13 @@ static int s_pin_len = 0;
 static int s_pin_digit = 0;
 static float s_payment_amount = 0.1f;  /* default QR amount */
 
+/* v089.21: the device mining key (eFuse key) for the keyed gates. Declared on
+ * every target so the mining loop is identical everywhere; only the classic
+ * ESP32 loads it (see mining_task). Other targets keep it all-zero/ unset,
+ * exactly like an unprovisioned classic board, and never touch eFuses. */
+static uint8_t s_mine_key[32] = {0};
+static bool s_mine_key_ok = false;
+
 #ifdef CONFIG_IDF_TARGET_ESP32
 
 /* === M5Stack Core Buttons === */
@@ -80,9 +87,6 @@ static float s_payment_amount = 0.1f;  /* default QR amount */
 
 /* Button state */
 static bool btn_a_pressed = false;
-/* v089.21: the device mining key (eFuse user key) for the keyed gates */
-static uint8_t s_mine_key[32] = {0};
-static bool s_mine_key_ok = false;
 static bool btn_b_pressed = false;
 static bool btn_c_pressed = false;
 static uint32_t btn_last_read_sec = 0;
@@ -714,7 +718,7 @@ static void mining_task(void *pvParameters) {
     ESP_LOGI(TAG, "  Quartz (QZ) — ESP32 Cryptocurrency Miner");
     ESP_LOGI(TAG, "  Firmware: %s", FW_VERSION_STRING);
     ESP_LOGI(TAG, "  Protocol: %d", QUARTZ_VERSION);
-    ESP_LOGI(TAG, "  Target: ESP32-S3 (generic)");
+    ESP_LOGI(TAG, "  Target: %s", CONFIG_IDF_TARGET);
     ESP_LOGI(TAG, "  Node: %s:%d", quartz_wifi_node_host(), quartz_wifi_node_port());
     ESP_LOGI(TAG, "========================================");
 
@@ -746,6 +750,7 @@ static void mining_task(void *pvParameters) {
 
     /* Initialize supply chain (birth certificate) */
     qz_birth_certificate_t cert;
+ #ifdef CONFIG_IDF_TARGET_ESP32
     err = quartz_supply_chain_init(&cert);
     if (err != QZ_OK) {
  #ifdef QUARTZ_QEMU_BENCH
@@ -758,16 +763,28 @@ static void mining_task(void *pvParameters) {
         return;
  #endif
     }
+ #else
+    /* Non-classic targets (ESP32-S3 / Heltec V3): the supply-chain init burns
+     * the eFuse key block on a true first boot. That path is validated on the
+     * classic ESP32 only and eFuses are irreversible, so it is not run here:
+     * no certificate, no device key, no eFuse access. */
+    memset(&cert, 0, sizeof(cert));
+    ESP_LOGI(TAG, "Supply chain: no eFuse provisioning on this target (wallet identity only)");
+ #endif
 
     /* v089.21: load the device mining key for the keyed CrystalHash gates.
      * The key was burned into eFuse at first boot (supply-chain provisioning)
      * and is registered with the seed by the hardware track. */
+ #ifdef CONFIG_IDF_TARGET_ESP32
     if (quartz_efuse_get_key(s_mine_key) == QZ_OK) {
         s_mine_key_ok = true;
         ESP_LOGI(TAG, "Device mining key loaded — keyed gates active");
     } else {
         ESP_LOGW(TAG, "No device mining key — submits will fail keyed verification");
     }
+ #else
+    ESP_LOGI(TAG, "Device mining key: none on this target (eFuses are never touched)");
+ #endif
 
     /* Show device identity */
     char short_hash[9];
@@ -1058,6 +1075,14 @@ static void mining_task(void *pvParameters) {
      * Hard init failures halt here (display is ready by now). Drift holds
      * the identity and only disables attestations for the session. */
     if (s_puf_init_rc != 0) {
+ #ifdef CONFIG_IDF_TARGET_ESP32S3
+        /* ESP32-S3: the SRAM fingerprint is not validated on this chip and
+         * nothing in the reward path uses it yet. Do not halt the board —
+         * continue with the identity unenrolled, which only turns attestations
+         * off (audit D24). */
+        ESP_LOGE(TAG, "PUF initialization FAILED (rc=%d) — continuing without a hardware identity.",
+                 (int)s_puf_init_rc);
+ #else
         ESP_LOGE(TAG, "PUF initialization FAILED — refusing to mine.");
         ESP_LOGE(TAG, "Device halting. Power-cycle to retry (unplug, wait 5s, replug).");
         /* Display error on screen if available */
@@ -1074,6 +1099,7 @@ static void mining_task(void *pvParameters) {
         while (1) {
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
+ #endif
     }
     if (quartz_puf_get_state() == QZ_PUF_ENROLLED) {
         ESP_LOGI(TAG, "PUF fingerprint: %s", quartz_puf_get_fingerprint());

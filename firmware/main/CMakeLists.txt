@@ -59,7 +59,14 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
 )
 
 # OTA: this chip's key inside the signed manifest's "bins" object
-# (firmware-c3 uses "c3" — see quartz_ota.c + tools/ota-release.py)
+# (firmware-c3 uses "c3" — see quartz_ota.c + tools/ota-release.py).
+# ESP32-S3 uses its own key: the signed manifest carries no "s3" entry, so an
+# S3 board must never be offered (or flash) the classic ESP32 image.
+if(CONFIG_IDF_TARGET_ESP32S3)
+    set(QZ_OTA_CHIP_KEY_FOR_TARGET "s3")
+else()
+    set(QZ_OTA_CHIP_KEY_FOR_TARGET "classic")
+endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
-    QZ_OTA_CHIP_KEY="classic"
+    QZ_OTA_CHIP_KEY="${QZ_OTA_CHIP_KEY_FOR_TARGET}"
 )
