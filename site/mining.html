@@ -36,10 +36,10 @@
     </nav>
 
     <div class="hero">
-        <div class="hero-badge"><div class="dot"></div>PUF-attested · GPU-proof · Mesh-pooled</div>
+        <div class="hero-badge"><div class="dot"></div>ESP32 mining · Registration-gated testnet · Hardware identity in firmware</div>
         <div class="crystal">⛏️</div>
         <h1>Mining &amp; Protocol</h1>
-        <p class="tagline">PUF-attested, GPU-proof, mesh-pooled.</p>
+        <p class="tagline">Mined on ESP32 boards. Registration-gated testnet; hardware attestation is built into the firmware but not enforced by the network yet.</p>
     </div>
 
     <div class="container">
@@ -71,7 +71,7 @@ state ^= puf
                 </div>
                 <div>
                     <h3 style="margin-bottom: 16px;">Why you can't cheat</h3>
-                    <div class="card" style="margin-bottom: 16px;"><div class="icon">🚫</div><h3>Anti-ASIC</h3><p>256KB scratchpad is too small to justify custom silicon, and the PUF requires physical ESP32 chips.</p></div>
+                    <div class="card" style="margin-bottom: 16px;"><div class="icon">🚫</div><h3>Anti-ASIC</h3><p>256KB scratchpad is too small to justify custom silicon. Hardware attestation is designed to tie mining to physical ESP32 chips; it is built into the firmware but not enforced by the network yet.</p></div>
                     <div class="card" style="margin-bottom: 16px;"><div class="icon">🖥️</div><h3>Anti-GPU</h3><p>Memory access pattern doesn't map to GPU parallelism. Per-thread 256KB is wasteful on VRAM architecture.</p></div>
                     <div class="card"><div class="icon">💡</div><h3>Anti-CPU</h3><p>Software AES/SHA on desktop CPUs is slower than ESP32's dedicated hardware for this chained pattern.</p></div>
                 </div>
@@ -89,12 +89,12 @@ state ^= puf
                     <h3>PUF Mining</h3>
                     <p style="margin-bottom: 12px;">Every ESP32 chip has a unique silicon fingerprint from manufacturing variations in SRAM cells. This Physical Unclonable Function (PUF) generates a device-specific key that is:</p>
                     <ul style="color: var(--muted); font-size: 14px; padding-left: 20px; line-height: 1.8;">
-                        <li><strong style="color: var(--text);">Impossible to clone</strong> — unique per chip</li>
-                        <li><strong style="color: var(--text);">Impossible to simulate</strong> — requires physical silicon</li>
-                        <li><strong style="color: var(--text);">Stable</strong> — fuzzy extractor corrects bit drift</li>
-                        <li><strong style="color: var(--text);">Mixed into every block hash</strong> — GPU can't compete</li>
+                        <li><strong style="color: var(--text);">Unique per chip</strong> — no two chips share the fingerprint</li>
+                        <li><strong style="color: var(--text);">Bound to physical silicon</strong> — the key only rebuilds on the chip that enrolled it</li>
+                        <li><strong style="color: var(--text);">Stable</strong> — majority voting corrects bit drift</li>
+                        <li><strong style="color: var(--text);">Used to attest each found block</strong> — a per-block response keyed by the device key (not yet required by nodes)</li>
                     </ul>
-                    <p style="margin-top: 12px; font-size: 13px; color: var(--accent);">→ Mining is physically impossible without a real ESP32</p>
+                    <p style="margin-top: 12px; font-size: 13px; color: var(--muted);"><strong style="color: var(--accent);">Status on the testnet (December 2026):</strong> built into the firmware, not enforced by the network yet. The board computes the attestation when it finds a block, but it is not sent with the block and no node checks it, so the network cannot yet tell a board from software. What restricts mining today is registration and per-miner submit limits at the node.</p>
                 </div>
                 <div class="card" style="border-color: var(--purple);">
                     <div class="icon">⚛️</div>
@@ -112,7 +112,7 @@ state ^= puf
 
             <div style="padding: 24px; background: var(--card); border: 1px solid var(--border); border-radius: 12px;">
                 <h3 style="margin-bottom: 16px;">Why this combination matters</h3>
-                <p style="color: var(--muted); margin-bottom: 12px;">Bitcoin's wallets will be broken by quantum computers. Helium's can be too. No project combines <strong style="color: var(--accent);">hardware-bound mining</strong> (prevents GPU farms) with <strong style="color: var(--purple);">quantum-safe wallets</strong> (prevents future key theft) at a <strong style="color: var(--text);">$15 price point</strong>.</p>
+                <p style="color: var(--muted); margin-bottom: 12px;">Bitcoin's wallets will be broken by quantum computers. Helium's can be too. No project combines <strong style="color: var(--accent);">hardware-bound mining</strong> (design goal: resist GPU farms) with <strong style="color: var(--purple);">quantum-safe wallets</strong> (prevents future key theft) at a <strong style="color: var(--text);">$15 price point</strong>.</p>
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 16px;">
                     <div style="padding: 12px; background: var(--bg); border-radius: 8px; text-align: center;">
                         <div style="color: var(--accent); font-size: 14px; font-weight: 700;">PUF Key</div>
@@ -128,7 +128,7 @@ state ^= puf
                     </div>
                     <div style="padding: 12px; background: var(--bg); border-radius: 8px; text-align: center;">
                         <div style="color: #8888ff; font-size: 14px; font-weight: 700;">Attestation</div>
-                        <div style="color: var(--muted); font-size: 12px;">SHA256(header + PUF + nonce + salt)<br>Per-block</div>
+                        <div style="color: var(--muted); font-size: 12px;">SHA256(header + PUF + nonce + salt)<br>Per-block, computed in firmware (not yet sent or checked)</div>
                     </div>
                 </div>
             </div>

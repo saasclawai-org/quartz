@@ -1,6 +1,6 @@
 # Quartz — Value Propositions
 
-> **One-liner:** Quartz anchors digital value to verifiable physical computation — a proof-of-work chain mined and served by $5 microcontrollers, where every chip's unclonable hardware identity (PUF) turns the network into a marketplace of provably-real machines.
+> **One-liner:** Quartz anchors digital value to verifiable physical computation — a proof-of-work chain mined and served by $5 microcontrollers, where a per-chip hardware identity (a PUF-derived key in the firmware) is meant to turn the network into a marketplace of provably-real machines — a goal the network does not enforce yet.
 
 Status legend: **[LIVE]** running on the testnet today · **[BENCH]** built, awaiting hardware · **[ROADMAP]** next phases
 
@@ -39,7 +39,7 @@ Status legend: **[LIVE]** running on the testnet today · **[BENCH]** built, awa
 - **[BENCH]** ESP-NOW radio transport firmware (published; two-board bench in progress). Point-to-point, no infrastructure, no IP.
 - **[ROADMAP]** LoRa (SX1262 915 MHz) long-range transport — boards already in hand.
 
-**Why it matters:** Every other "private" chain plays identity games that PUF hardware makes impossible. Quartz accepts durable identity and moves privacy to where hardware can't betray you: the network itself.
+**Why it matters:** Every other "private" chain plays identity games that durable hardware identity is meant to rule out. Quartz accepts durable identity and moves privacy to where hardware can't betray you: the network itself.
 
 ---
 
@@ -97,7 +97,7 @@ What we take from it:
 |---|---|
 | Paid to build supply; demand never came | Utility loop runs **before** radio exists — QZ already buys attested compute over WiFi |
 | The network (LoRaWAN coverage) was the product | Radio is **transport**; the product is hardware-attested compute |
-| $450 entry per hotspot | $5 boards; Sybil resistance from PUF identity + bonded registration, not hardware cost |
+| $450 entry per hotspot | $5 boards; Sybil resistance designed around hardware identity + bonded registration, not hardware cost |
 | Emissions-funded economy, indefinite | No mainnet until 20–50 real miners; relayer economics activate only at the mesh fork |
 | Proof-of-Coverage gamed by hotspot farms | PoW + per-chip unclonable identity — faking a miner means fabricating silicon |
 

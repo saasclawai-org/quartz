@@ -123,6 +123,8 @@
 <h1>🔮 Quartz Security Model</h1>
 <p style="color: var(--muted);">How a $5 ESP32 achieves what $10,000 GPUs can't break.</p>
 
+<div class="note"><strong>Status on the testnet (December 2026):</strong> hardware attestation is built into the firmware but is <strong>not enforced by the network yet</strong>. A board computes an attestation when it finds a block, but the attestation is not sent with the block and no node checks it. What protects the testnet today is registration and per-miner submit limits at the node. The layers below describe the design, not a current guarantee.</div>
+
 <svg viewBox="0 0 860 920" xmlns="http://www.w3.org/2000/svg">
 
   <!-- Defs -->
@@ -142,8 +144,8 @@
   <text x="100" y="95" font-size="14" font-weight="700" fill="#00d4aa">LAYER 1: RTC SRAM PUF</text>
   <text x="100" y="115" font-size="12" fill="#e5e7eb">• Cold boot reads genuine power-on silicon entropy from RTC NOINIT memory</text>
   <text x="100" y="132" font-size="12" fill="#e5e7eb">• Unique per chip, unclonable, not stored in flash — exists only in powered SRAM</text>
-  <text x="100" y="149" font-size="12" fill="#e5e7eb">• Fuzzy extractor handles temperature/voltage drift with 1-bit error correction</text>
-  <text x="100" y="166" font-size="12" fill="#8892a8">Blocks: GPU mining without physical hardware</text>
+  <text x="100" y="149" font-size="12" fill="#e5e7eb">• Fuzzy commitment and majority voting handle temperature/voltage drift</text>
+  <text x="100" y="166" font-size="12" fill="#8892a8">Designed to block: GPU mining without hardware</text>
 
   <!-- Arrow -->
   <line x1="430" y1="172" x2="430" y2="185" stroke="#00d4aa" stroke-width="2" marker-end="url(#arrow)"/>
@@ -152,8 +154,8 @@
   <rect x="80" y="190" width="700" height="90" rx="8" fill="none" stroke="#ef4444" stroke-width="2"/>
   <rect x="80" y="190" width="6" height="90" rx="3" fill="#ef4444"/>
   <text x="100" y="215" font-size="14" font-weight="700" fill="#ef4444">LAYER 2: NO FALLBACK (Coldcard Lesson)</text>
-  <text x="100" y="235" font-size="12" fill="#e5e7eb">• Warm boot → HALT. No fresh RTC SRAM = no mining.</text>
-  <text x="100" y="252" font-size="12" fill="#e5e7eb">• PUF reconstruction fails → HALT. No MAC-derived key fallback.</text>
+  <text x="100" y="235" font-size="12" fill="#e5e7eb">• No silent re-enrollment when the key cannot be rebuilt</text>
+  <text x="100" y="252" font-size="12" fill="#e5e7eb">• PUF unreadable → HALT. No MAC-derived key fallback.</text>
   <text x="100" y="269" font-size="12" fill="#8892a8">Blocks: Downgrade attacks, forced weak key derivation</text>
 
   <!-- Arrow -->
@@ -163,8 +165,8 @@
   <rect x="80" y="300" width="700" height="110" rx="8" fill="none" stroke="#3b82f6" stroke-width="2"/>
   <rect x="80" y="300" width="6" height="110" rx="3" fill="#3b82f6"/>
   <text x="100" y="325" font-size="14" font-weight="700" fill="#3b82f6">LAYER 3: ECONOMIC MOAT (hardware requirement)</text>
-  <text x="100" y="345" font-size="12" fill="#e5e7eb">• Attacker needs N physical ESP32 chips to match N honest miners</text>
-  <text x="100" y="362" font-size="12" fill="#e5e7eb">• GPU adds ZERO advantage — PUF attestation required in every block</text>
+  <text x="100" y="345" font-size="12" fill="#e5e7eb">• Designed so an attacker needs N physical ESP32 chips to match N honest miners</text>
+  <text x="100" y="362" font-size="12" fill="#e5e7eb">• Designed so a GPU adds no advantage (not enforced on the network yet)</text>
   <text x="100" y="379" font-size="12" fill="#e5e7eb">• Decapping one chip ($10K lab equipment) = one miner's 28 H/s hashrate</text>
   <text x="100" y="396" font-size="12" fill="#8892a8">Blocks: Economically rational GPU/ASIC attacks</text>
 
@@ -231,8 +233,8 @@
   <tr>
     <td>GPU miner (no hardware)</td>
     <td>$2,000 GPU</td>
-    <td>PUF attestation required</td>
-    <td style="color:#ef4444;">❌ Impossible</td>
+    <td>Registration gate at the node (hardware attestation designed, not enforced)</td>
+    <td style="color:#e5e7eb;">⚠️ Only if registered — no hardware check yet</td>
   </tr>
   <tr>
     <td>Decap one chip, extract PUF</td>
@@ -316,13 +318,13 @@
     <td><strong>Centralization risk</strong></td>
     <td>Low</td>
     <td style="color: #ef4444;">High (10 pools >50%)</td>
-    <td style="color: var(--accent);">None (PUF-bound)</td>
+    <td style="color: var(--accent);">Designed for (hardware binding; not enforced yet)</td>
   </tr>
   <tr>
     <td><strong>Attack lead time</strong></td>
     <td>Hours</td>
     <td>Minutes (hashpower rental)</td>
-    <td style="color: var(--accent);">Months (physical PUF enrollment)</td>
+    <td style="color: var(--accent);">Depends on registration today (design goal: months)</td>
   </tr>
 </table>
 
@@ -340,7 +342,7 @@
 <table>
   <tr><th>Security property</th><th>Bitcoin</th><th>Quartz</th></tr>
   <tr><td>Wallet quantum resistance</td><td style="color:#ef4444;">❌ (ECDSA)</td><td style="color:var(--accent);">✅ (WOTS+)</td></tr>
-  <tr><td>Mining centralization resistance</td><td style="color:#ef4444;">❌ (ASIC pools)</td><td style="color:var(--accent);">✅ (PUF-bound)</td></tr>
+  <tr><td>Mining centralization resistance</td><td style="color:#ef4444;">❌ (ASIC pools)</td><td style="color:var(--accent);">🧪 Designed (not enforced yet)</td></tr>
   <tr><td>Attack cost / network value (at scale)</td><td>0.6%</td><td style="color:var(--accent);">3.75%</td></tr>
   <tr><td>Attack lead time</td><td>Minutes</td><td style="color:var(--accent);">Months</td></tr>
   <tr><td>Nation-state resistance</td><td style="color:var(--accent);">✅</td><td style="color:#f59e0b;">⚠️ Not yet</td></tr>
@@ -352,7 +354,7 @@
 <h2>The Honest Assessment</h2>
 <div class="note">
 <strong style="color: var(--accent);">What's genuinely strong:</strong>
-<p>The PUF + no-fallback design means there is no software path to a mining key. Every valid block requires a physical ESP32 that performed a cold boot. An attacker cannot shortcut this with computation alone.</p>
+<p>The firmware's no-fallback design means a board cannot fall back to a software-derived key: if the chip's fingerprint cannot be rebuilt, no attestation is produced for that session, and if it cannot be read at all the board stops. Once nodes require the attestation, hashpower alone would not be enough to produce blocks. Until then this is a design property, not a network guarantee.</p>
 </div>
 
 <div class="note warn">

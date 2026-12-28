@@ -208,7 +208,7 @@
             <div class="pitch-card">
                 <h3>Got a Helium hotspot earning $0.05/month?</h3>
                 <p>Your Bobcat, RAK, or SenseCAP has a Linux board, a LoRa concentrator, storage, and WiFi — everything a Quartz bridge node needs. The hardware is already deployed on a rooftop with power and an antenna.</p>
-                <p>It can't <strong>mine</strong> Quartz (no ESP32 PUF), but it can <strong>relay</strong> for every ESP32 miner in its LoRa range (2–15km). The SX1302 concentrator is actually better for bridging than the ESP32's SX1276 — it listens on 8+ channels simultaneously.</p>
+                <p>The bridge doesn't <strong>mine</strong> Quartz — it ships no mining firmware — but it can <strong>relay</strong> for every ESP32 miner in its LoRa range (2–15km). The SX1302 concentrator is actually better for bridging than the ESP32's SX1276 — it listens on 8+ channels simultaneously.</p>
                 <p style="color: var(--accent); font-weight: 600; margin-top: 16px;">Put your $400 paperweight back to work for free.</p>
             </div>
         </section>
@@ -487,7 +487,7 @@ sudo systemctl start helium-miner  # or lora-pkt-fwd</div>
 
             <details class="faq">
                 <summary>Can the hotspot mine Quartz?</summary>
-                <p>No. Quartz mining requires an ESP32 with SRAM PUF attestation — the block hash includes a key derived from the physical silicon. A Linux-based hotspot can't produce PUF attestations. The bridge <strong>relays</strong> for miners; it doesn't mine.</p>
+                <p>Not with the bridge software: it ships no mining firmware and only <strong>relays</strong> for miners. Quartz is designed to be mined on ESP32 boards; hardware attestation that would let nodes require a real chip is built into the firmware but not enforced on the testnet yet.</p>
             </details>
 
             <details class="faq">

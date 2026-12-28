@@ -38,6 +38,9 @@ QUANTUM_SHARE = 0.0      # dropped entirely
 DEV_FUND_REWARD = 0      # Dev fund killed
 PUF_REWARD_MULT = 1.0    # PUF blocks get full reward
 # PUF is required from block 1. No non-PUF mining. Ever.
+# STATUS 2026-12-28: nothing verifies this. `has_puf` is a caller-supplied flag (defaults
+# True); the firmware computes an attestation but does not send it, and the live node
+# ignores the field. Treat the constants below as design intent until a check exists.
 PUF_REQUIRED_HEIGHT = 0
 NON_PUF_REWARD_MULT = 0.0  # Non-PUF blocks earn nothing (always)
 MAX_DIFFICULTY_CHANGE = 0.25  # Max 25% difficulty change per retarget

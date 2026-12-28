@@ -4,7 +4,7 @@
 - [x] ESP32 mining firmware (M5Stack Core + LilyGO T3)
 - [x] WiFi captive portal + mining protocol
 - [x] On-chain messaging
-- [x] SRAM PUF hardware binding (RTC NOINIT, cold-boot only)
+- [x] SRAM PUF hardware binding in firmware (RTC NOINIT capture, fuzzy-commitment identity) — attestation computed but not sent or checked by nodes yet
 - [x] WOTS+ quantum-resistant signatures
 - [x] Autonomous device agent (rule engine + LLM endpoint)
 - [x] Energy harvesting positioning (whitepaper + website)

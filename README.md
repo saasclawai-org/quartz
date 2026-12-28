@@ -16,14 +16,14 @@ Quartz is a decentralized cryptocurrency designed to be mined **exclusively** on
 |---|---|---|---|
 | Mining hardware | ASIC ($3,000+) | Hotspot ($400) | ESP32 ($5) |
 | Power consumption | 3,000W | 5W | 0.5W (solar-friendly) |
-| GPU-farmable | No (ASIC) | N/A | **No (PUF-bound)** |
+| GPU-farmable | No (ASIC) | N/A | **Design goal (hardware binding; not enforced yet)** |
 | Mining requires display | No | No | **No** |
 | Barrier to entry | High | Medium | **$5 + solar** |
 
 ## Key Features
 
-- **SRAM PUF Mining** — Block hashes include a key derived from the ESP32's silicon. Each chip has a unique fingerprint that cannot be cloned, simulated, or extracted. Mining is physically impossible without the hardware.
-- **CrystalHash PoW** — Memory-hard algorithm using ESP32's AES accelerator + PUF attestation per block.
+- **SRAM PUF identity** — Each board derives a device key from its chip's SRAM power-on fingerprint (in the firmware today). The design has every block attested with it so mining cannot be moved off the hardware; the testnet does not send or check the attestation yet, so this is a design goal, not a current guarantee.
+- **CrystalHash PoW** — Memory-hard algorithm using ESP32's AES accelerator; per-block hardware attestation by design, not enforced yet.
 - **Solar-Minable** — 0.5W power draw means a $5 ESP32 + small solar panel mines 24/7. No grid power needed.
 - **Software Wallet** — Web and mobile wallet handle spending. Seed shown on serial at first boot, type it into your wallet app. ESP32 is a miner, not a signer.
 - **On-Chain Messaging** — Transactions carry an optional data field (up to 256 bytes). Send messages that are permanently recorded on the blockchain.
@@ -44,14 +44,13 @@ Quartz uses **WOTS+ (Winternitz One-Time Signature Plus)** with a Merkle tree fo
 
 ## Hardware-Bound Mining (PUF)
 
-Each ESP32 has a unique silicon fingerprint:
+Each ESP32 has a unique silicon fingerprint — the power-on state of its SRAM cells. The firmware uses it to give each board a device key that is bound to the chip:
 
-1. **Enrollment** (first boot): 5 SRAM samples → stability map → helper data stored in NVS
-2. **Reconstruction** (every boot): Fresh sample + helper mask → error correction → same key
-3. **Mining**: `SHA256(header || puf_key || nonce || salt)` mixed into every block hash
-4. **Attestation**: PUF fingerprint published on boot, verified by node
+1. **Enrollment** (once, cold boot): a random 128-bit key is bound to the SRAM fingerprint with a fuzzy commitment; only helper data and a key hash are stored
+2. **Reconstruction** (every boot): the key is rebuilt from the fresh SRAM sample plus the helper data; a failed rebuild never re-enrolls (fail closed)
+3. **Attestation**: when the board finds a block it computes `SHA256(header || puf_key || nonce || salt)` for that block
 
-**Result**: A GPU farm can't out-mine real devices because the PUF key is physically embedded in the silicon. Cloning a device requires decapping and electron microscopy ($10K+ per chip).
+**Status (December 2026):** the attestation is computed in the firmware but is not sent with the block, and no node checks it — so blocks are accepted and paid without any hardware proof. The design intent is that requiring it network-wide would keep GPU farms from out-mining real devices, because a device key would have to come from physical silicon. Two things still have to be solved before that intent holds: how a node verifies the response without holding the key, and how a software-made key is told apart from a chip-bound one. On the testnet, registration and per-miner submit limits at the node are what restrict mining today.
 
 ## Security Economics
 
@@ -66,8 +65,8 @@ The right question isn't "how much does an attack cost in absolute terms?" but "
 | 51% attack cost | ~$5K (GPUs) | ~$7B (ASICs + power) | ~$3.75M (250K ESP32s) |
 | Network value | ~$0 | ~$1.2T | ~$100M (projected) |
 | Attack cost / value | ∞ | ~0.6% | ~3.75% |
-| Centralization risk | Low | **High** (10 pools control >50%) | **None** (PUF-bound) |
-| Attack lead time | Hours | **Minutes** (hashpower rental) | **Months** (physical PUF enrollment) |
+| Centralization risk | Low | **High** (10 pools control >50%) | **Designed** (hardware binding; not enforced yet) |
+| Attack lead time | Hours | **Minutes** (hashpower rental) | **Registration-dependent** (design goal: months) |
 
 Quartz at 500K devices has a **6x better attack-cost-to-value ratio than Bitcoin has today**. An attacker must spend 3.75% of the network's total value to attack it, vs Bitcoin's 0.6%. And unlike Bitcoin — where hashpower can be rented in minutes via mining pools — a Quartz attack requires physically acquiring, powering, and enrolling hundreds of thousands of devices over months.
 
@@ -87,7 +86,7 @@ The difference is Quartz's flywheel runs on **physical hardware** instead of **e
 
 - ✅ **Quantum-safe wallets** — WOTS+ resists Shor's algorithm. Bitcoin's ECDSA does not.
 - ✅ **Better attack-cost ratio at scale** — 3.75% vs Bitcoin's 0.6% at 500K devices.
-- ✅ **Impossible to centralize** — PUF binding means no pool can aggregate mining power they don't physically control. Bitcoin's hashrate is concentrated in ~10 pools.
+- 🧪 **Designed to resist centralization** — hardware binding is meant to stop any pool from aggregating mining power it doesn't physically control. Not enforced on the testnet yet. Bitcoin's hashrate is concentrated in ~10 pools.
 - ✅ **6,000x less energy** — 0.5W per device vs 3,000W per ASIC.
 - ✅ **Slower attack surface** — months of physical provisioning vs minutes of hashpower rental.
 - ❌ **Not nation-state resistant** — $3.75M is within reach of a well-funded attacker. Bitcoin's $7B is not.
@@ -98,7 +97,7 @@ The difference is Quartz's flywheel runs on **physical hardware** instead of **e
 | Security property | Bitcoin | Quartz |
 |---|---|---|
 | Wallet quantum resistance | ❌ (ECDSA) | ✅ (WOTS+) |
-| Mining centralization resistance | ❌ (ASIC pools) | ✅ (PUF-bound) |
+| Mining centralization resistance | ❌ (ASIC pools) | 🧪 Designed (not enforced yet) |
 | Attack cost / network value (at scale) | 0.6% | 3.75% |
 | Attack lead time | Minutes | Months |
 | Nation-state resistance | ✅ | ❌ |
@@ -111,14 +110,14 @@ The difference is Quartz's flywheel runs on **physical hardware** instead of **e
 |---|---|
 | Total supply | 42,000,000 QZ |
 | Dev fund | **0%** — killed, pure fair launch |
-| Block reward (PUF block) | 50 QZ (Era 1) |
-| Block reward (non-PUF) | 25 QZ (Era 1, phased out by Era 3) |
+| Block reward (hardware-attested block — original schedule) | 50 QZ (Era 1) |
+| Block reward (unattested block — original schedule, since removed) | 25 QZ (Era 1, phased out by Era 3) |
 | Mesh relayer share | 10% of every block |
 | Quantum security pool | 5% of every block |
-| Miner share | 85% (PUF) or 42.5% (non-PUF) |
+| Miner share | 85% (attested) or 42.5% (unattested) — original schedule |
 | Halving | Every 210,000 blocks (~8 years) |
-| PUF required | Era 3+ (blocks 420,001+) |
-| Early adopter bonus | First 1,000 PUF devices: 2x for 30 days |
+| Attestation required | Not enforced on the testnet (design: every block) |
+| Early adopter bonus | First 1,000 attested devices: 2x for 30 days — since removed (see whitepaper) |
 | Founder timelock | 2-year CLTV, no override |
 | Bug bounty | Community-funded |
 | Premine | 0 |
@@ -126,22 +125,22 @@ The difference is Quartz's flywheel runs on **physical hardware** instead of **e
 ### Reward Split per Block (Era 1)
 
 ```
-PUF-attested block (50 QZ):
+Hardware-attested block (design, 50 QZ):
 ├── Miner:        42.5 QZ  (85%)
 ├── Mesh relayers:  5.0 QZ  (10%)
 └── Quantum pool:    2.5 QZ  (5%)
 
-Non-PUF block (25 QZ):
+Unattested block (design, 25 QZ):
 ├── Miner:        21.25 QZ (42.5% of 50)
 ├── Mesh relayers:  2.5 QZ  (5% of 50)
 └── Quantum pool:    1.25 QZ (2.5% of 50)
 
-Era 3+: Non-PUF blocks = 0 QZ (PUF required)
+Era 3+ (design): unattested blocks = 0 QZ
 ```
 
 ### Quantum Mining Eras
 
-| Era | Blocks | PUF Reward | Non-PUF Reward | Years |
+| Era | Blocks | Attested Reward (design) | Unattested Reward (design) | Years |
 |-----|--------|-----------|----------------|-------|
 | 1 | 0–210K | 50 QZ | 25 QZ | 0–8 |
 | 2 | 210K–420K | 25 QZ | 12.5 QZ | 8–16 |
@@ -149,7 +148,7 @@ Era 3+: Non-PUF blocks = 0 QZ (PUF required)
 | 4 | 630K–840K | 6.25 QZ | — | 24–32 |
 | 5+ | ... | halves | — | ... |
 
-Era 3 is the "quantum enforcement era" — only PUF-attested blocks earn rewards. This gives the network 16 years to transition fully to hardware-bound mining while rewarding early PUF adopters with 2x throughout Era 1.
+Era 3 is the "quantum enforcement era" in this schedule — the point from which only hardware-attested blocks would earn rewards. Whether and when the network enforces attestation is still open; the whitepaper's emission section is authoritative for rewards.
 
 ## Supported Boards
 
@@ -314,7 +313,7 @@ quartz/
 - WiFi captive portal for easy setup
 - On-chain messaging (send/receive via transactions)
 - Display: mining dashboard, wallet, mail, seed phrase
-- PUF enrollment + per-block attestation
+- PUF enrollment + per-block attestation (computed in firmware; not yet sent or checked)
 - WOTS+ key generation + signing
 
 **Confirmed metrics:**

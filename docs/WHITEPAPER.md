@@ -6,7 +6,9 @@
 
 ## Abstract
 
-Quartz is a decentralized cryptocurrency designed to be mined exclusively on ESP32-series microcontrollers. Unlike conventional cryptocurrencies that favor specialized hardware (ASICs, GPUs), Quartz uses SRAM PUF attestation that binds every block to a physical ESP32 chip — making it impossible to mine on any other platform. Wallets use WOTS+ hash-based signatures, providing quantum resistance against future cryptanalytic attacks. The ultra-low power requirement (1.2W) enables off-grid mining using solar panels and small wind turbines with LiFePO4 battery storage — creating the first cryptocurrency that can be mined entirely off-grid, with zero electricity cost.
+Quartz is a decentralized cryptocurrency designed to be mined exclusively on ESP32-series microcontrollers. Unlike conventional cryptocurrencies that favor specialized hardware (ASICs, GPUs), Quartz is designed around SRAM PUF attestation that binds every block to a physical ESP32 chip, so that mining cannot be moved to other platforms. The attestation is implemented in the firmware but is not yet required or checked by the network (see the status note below). Wallets use WOTS+ hash-based signatures, providing quantum resistance against future cryptanalytic attacks. The ultra-low power requirement (1.2W) enables off-grid mining using solar panels and small wind turbines with LiFePO4 battery storage — creating the first cryptocurrency that can be mined entirely off-grid, with zero electricity cost.
+
+> **Status of hardware attestation (testnet, December 2026).** The firmware already gives each board a device key bound to its chip's SRAM power-on fingerprint and computes a per-block attestation when it finds a block. That attestation is **not sent with the block, and no node checks it**, so blocks are accepted and paid without it. What protects the testnet today is registration and per-miner submit limits at the node — rules about who may submit, not proof of hardware. Where this paper says blocks are "PUF-attested" or "PUF-required", read it as the design, not as current network behaviour. Two further limits are acknowledged: the attestation is a keyed hash, so software holding a key can compute it, and it shows that a chip signed a block — not that the chip did the hashing. A stronger Sybil defence built on local clusters (boards vouching for each other over radio) is being designed.
 
 ## Motivation
 
@@ -16,7 +18,7 @@ Existing "IoT-minable" coins (Duino-Coin, etc.) are either centralized or trivia
 
 ### PoW Algorithm: SHA-256 + PUF Attestation
 
-Quartz uses standard SHA-256 Proof-of-Work (same as Bitcoin) but requires every block to include a PUF attestation response that can only be produced by a physical ESP32 chip. The PoW hash itself is GPU-computable, but the PUF attestation is not — making GPU mining unprofitable regardless of hashrate advantage.
+Quartz uses standard SHA-256 Proof-of-Work (same as Bitcoin). The design adds a PUF attestation response to every block, produced with a device key that exists on one physical ESP32 chip, so that hashpower alone is not enough to produce valid blocks. The PoW hash itself is GPU-computable; the hardware check is what is meant to take away the GPU's advantage. On the testnet the firmware computes this response but does not send it, and nodes do not check it (see the status note above).
 
 #### Algorithm
 
@@ -25,15 +27,15 @@ Mining loop (per nonce):
   1. block_hash = SHA-256(header || nonce)
   2. IF block_hash < difficulty_target:
   3.   puf_response = SHA-256(header || puf_key || nonce || challenge_salt)
-  4.   Submit block with puf_response as attestation
+  4.   Submit block with puf_response as attestation   [firmware: step 3 ships, step 4 not yet]
 
 Block validation (node-side):
   1. Verify SHA-256(header || nonce) < difficulty_target  [PoW check]
-  2. Verify puf_response matches expected PUF fingerprint   [hardware check]
-  3. Verify device is registered and not slashed              [registry check]
+  2. Verify puf_response against the device's enrolled identity [hardware check: not implemented]
+  3. Verify device is registered and not slashed              [registration gate: live on the testnet]
 ```
 
-#### Why GPUs Don't Help
+#### Why GPUs Shouldn't Help (Design)
 
 | Setup | Hash Rate | Can Produce Valid Blocks? |
 |-------|-----------|--------------------------|
@@ -42,7 +44,7 @@ Block validation (node-side):
 | GPU + 1 ESP32 (key extracted) | 3.5M× faster | ✅ But only for 1 device's share |
 | GPU + 10,001 ESP32s | 10,001× hardware cost | Same as 10,001 honest ESP32s |
 
-A GPU adds **zero advantage** without physical ESP32 chips. With enough chips, the GPU is unnecessary — you'd mine honestly on the chips themselves.
+In this design a GPU adds **no advantage** without physical ESP32 chips, and with enough chips the GPU is unnecessary — you'd mine honestly on the chips themselves. This depends on nodes verifying attestations and on a device key not being usable to sign work done elsewhere. The testnet establishes neither today, so its actual guard against software miners is the registration gate.
 
 ### Block Structure
 
@@ -98,7 +100,7 @@ Quartz uses a four-layer radio stack — each layer serves a different purpose:
 
 #### Network Layer Privacy
 
-Quartz's PUF identity is durable (one-chip-one-vote is the Sybil resistance), so anonymity must live entirely in the network layer:
+Quartz's device identity is designed to be durable (one-chip-one-vote is the intended Sybil resistance), so anonymity must live entirely in the network layer:
 
 - **Radio layers (ESP-NOW, LoRa)** — no IP exists at all. The strongest privacy Quartz can achieve: traffic cannot be correlated to an internet address because none is used.
 - **Tor hidden service** — the reference node is reachable via a Tor v3 onion address. Miners/clients with Tor can reach the API without revealing their IP. ESP32 cannot run Tor itself, but a Raspberry Pi bridge node can torify ESP32 traffic through a SOCKS proxy. Coexists with the clearnet (Cloudflare) endpoint — both serve the same backend.
@@ -161,15 +163,15 @@ ESP32 nodes operate in one of three modes:
 | Dev Fund | **0%** — killed, pure fair launch |
 | Premine | 0 |
 | Founder Timelock | 2-year CLTV on all founder-mined coins |
-| PUF Block Reward (Era 1) | 42 QZ |
-| Block Reward (PUF-required) | 42 QZ |
+| Block Reward (Era 1) | 42 QZ |
+| Block Reward (attestation required by design) | 42 QZ |
 | Miner Share | **100% of every block** (pre-mesh-fork) |
 | Mesh Relayer Pool | 10% — design preserved, **deferred to a future hard fork** |
 | Quantum Security Pool | **0% — dropped** (see Emission Decision) |
 | Halving Period | 500,000 blocks (~19 months at 2min blocks) |
 | Block Time | 30 seconds |
 | Difficulty Retarget | 144 blocks (~48 hours) |
-| PUF Required | **Block 1. No exceptions.** |
+| Attestation required | **By design, from block 1 — not enforced on the testnet yet** |
 | Smallest Unit | 0.00000001 QZ (1 quartz-sat) |
 | Early Adopter Bonus | Removed — violated coinbase validation |
 | Bug Bounty | Community-funded |
@@ -225,7 +227,7 @@ At the future mesh fork, the split becomes 90% miner / 10% relayer of the
 
 ### Quantum Mining Eras
 
-Quartz requires PUF attestation from block 1. There are no non-PUF blocks. The era structure only governs reward halving:
+By design every block carries a PUF attestation from block 1 and there is no unattested reward tier; the testnet does not enforce this yet. The era structure only governs reward halving:
 
 | Era | Block Range | Block Reward | Approx Years |
 |-----|-----------|-------------|-------------|
@@ -235,7 +237,7 @@ Quartz requires PUF attestation from block 1. There are no non-PUF blocks. The e
 | 4 | 1,500,001 – 2,000,000 | 5.25 QZ | 5.7–7.6 |
 | 5+ | ... | halves | ... |
 
-Every block in every era requires a valid PUF attestation from a physical ESP32 chip. No exceptions, no grace period, no non-PUF path.
+In the design, every block in every era carries a valid PUF attestation from a physical ESP32 chip — no exceptions, no grace period, no unattested path. Making nodes enforce that is still to be built.
 
 ### Reward Split
 
@@ -248,7 +250,7 @@ At the future mesh fork (activation height set by that fork):
 └── Mesh Relayers:  10% of block reward (in-block-validated relay shares)
 ```
 
-All blocks require PUF attestation. There is no non-PUF reward tier, no early-adopter bonus, and no quantum pool.
+There is one reward tier for all blocks, no early-adopter bonus, and no quantum pool. (The design has every block attested; see the status note.)
 
 ### Mesh Relayer Pool (10%)
 
@@ -318,7 +320,7 @@ The ESP32 miner serves as a hardware wallet — no separate device needed.
 - Same Ed25519 keypair is deterministically derived
 - Coins on the blockchain are accessible immediately
 
-## Security Model: Why PUF-Only Is Sufficient
+## Security Model: Hardware Binding (Design)
 
 ### The Central Question
 
@@ -326,7 +328,7 @@ If Quartz has value and uses standard hashing, someone ports the miner to CUDA a
 
 ### The Moat: Physical Hardware Requirement
 
-PUF attestation forces every miner to own a physical ESP32 chip. An attacker cannot spin up a GPU farm — they need real devices with real silicon to generate valid PUF responses.
+The design intends PUF attestation to force every miner to own a physical ESP32 chip: an attacker could not spin up a GPU farm without real devices to generate valid responses. That holds only once nodes verify attestations, and only if a device key cannot be used to sign work done elsewhere — two things the testnet does not establish today. The figures in this section describe the intended model.
 
 **Attack cost scales linearly with network size:**
 
@@ -339,7 +341,7 @@ PUF attestation forces every miner to own a physical ESP32 chip. An attacker can
 
 The attack is always proportional to the network. This is the same model Bitcoin uses, except Bitcoin's cost is electricity (ASICs) and Quartz's cost is silicon (ESP32s).
 
-### Why GPU Attacks Don't Work
+### Why GPU Attacks Shouldn't Work (Design)
 
 A GPU can hash billions of times faster than an ESP32. But every valid block must include a PUF attestation response:
 
@@ -360,9 +362,9 @@ A proposed enhancement was mixing on-chip sensor readings (ADC noise, hall effec
 1. **Sensors can be faked** — an attacker reads sensor data from one $5 ESP32 and feeds it to a GPU
 2. **One chip serves unlimited nonces** — a single "sensor oracle" provides authentic readings for GPU computation
 3. **Verification breaks down** — other nodes can't reproduce exact sensor readings, making block verification fuzzy
-4. **PUF already solves this** — the attacker needs physical hardware regardless
+4. **The PUF is meant to make sensors redundant** — the attacker should need physical hardware regardless
 
-The hardware requirement IS the moat. Not "GPUs can't hash fast enough" — it's "you need N physical chips to match N miners."
+The hardware requirement is meant to be the moat. Not "GPUs can't hash fast enough" — it's "you need N physical chips to match N miners."
 
 ### Why No Fallback (The Coldcard Lesson)
 
@@ -370,9 +372,9 @@ Coldcard hardware wallets lost $130M+ because a firmware bug silently switched f
 
 Quartz applies this to PUF:
 
-- **Warm boot** (reset/watchdog) → RTC SRAM is not fresh → **HALT**
-- **PUF reconstruction fails** → **HALT**
-- **No enrollment data** → **HALT**
+- **Key cannot be rebuilt** (drift) → **no re-enrollment**; attestations stay off for the session
+- **PUF cannot be read at all** → **HALT** (power-cycle required)
+- **No enrollment data** → enroll once, from a cold boot; never silently afterwards
 - **No MAC-derived fallback key** — the function was deleted
 - **No software path to a weak key** — period
 
@@ -390,21 +392,21 @@ The only recovery is physical power-cycle. An attacker cannot trigger a fallback
 │  │ • Cold boot reads genuine power-on SRAM state            │ │
 │  │ • Unique per chip, unclonable, not stored anywhere       │ │
 │  │ • Fuzzy extractor handles temp/voltage drift (1-bit EC)  │ │
-│  │ • Warm boot → REFUSE (no fresh entropy)                  │ │
+│  │ • Failed rebuild → no re-enroll                          │ │
 │  └─────────────────────────────────────────────────────────┘ │
 │                          ↓                                    │
 │  Layer 2: No Fallback (Coldcard lesson)                      │
 │  ┌─────────────────────────────────────────────────────────┐ │
 │  │ • No MAC-derived key fallback                             │ │
 │  │ • No warm boot reconstruction                            │ │
-│  │ • Device halts if PUF fails                              │ │
-│  │ • Only recovery: physical power-cycle                    │ │
+│  │ • Device halts if PUF init fails                         │ │
+│  │ • Drift: identity held, attestations off                 │ │
 │  └─────────────────────────────────────────────────────────┘ │
 │                          ↓                                    │
 │  Layer 3: Economic Moat (hardware requirement)               │
 │  ┌─────────────────────────────────────────────────────────┐ │
 │  │ • Attacker needs N physical ESP32 chips to match N miners │ │
-│  │ • GPU adds zero advantage (PUF attestation required)      │ │
+│  │ • Designed so a GPU adds no advantage (not enforced)      │ │
 │  │ • Decapping one chip ($10K) = one miner's hashrate (28 H/s)│ │
 │  │ • Attack cost scales linearly with network size           │ │
 │  └─────────────────────────────────────────────────────────┘ │
@@ -750,38 +752,35 @@ Every ESP32 chip has unique manufacturing variations in its SRAM cells. On power
 - **Stable** — reproducible across the chip's lifetime (with error correction)
 - **Unextractable** — even decapping doesn't reveal the PUF; it's a physical property, not stored data
 
-### Fuzzy Extractor Design
+### Fuzzy Commitment (v2, December 2026)
 
-SRAM PUF bits have natural drift (~5-10% instability) due to temperature and voltage variations. A fuzzy extractor makes the noisy PUF output reliable:
+SRAM PUF bits have natural drift due to temperature and voltage variations, so the raw fingerprint is never used as a key. The firmware (v2, December 2026) uses a code-offset fuzzy commitment:
 
-**Enrollment (first boot):**
-1. Sample 256 bytes of PUF data 5 times
-2. Hash each sample to 256 bits
-3. Build stability map: bit is "stable" if all 5 samples agree
-4. Select stable bits → enrolled_key
-5. helper_mask = first_sample XOR enrolled_key
-6. enrolled_hash = SHA-256(enrolled_key)
-7. Store {helper_mask, stability_map, enrolled_hash, salt} in NVS
+**Enrollment (once, on a cold boot with no enrollment):**
+1. Read the chip's SRAM power-on state P (512 bytes, RTC NOINIT)
+2. Draw a random 128-bit identity key K from the hardware RNG — K is not derived from P
+3. helper = rep(K) XOR P, where rep repeats each key bit 32 times
+4. key_hash = SHA-256(K), kept as the reconstruction check
+5. Store {helper, key_hash, challenge_salt} in NVS. The helper data reveals neither K nor P.
 
 **Reconstruction (every boot):**
-1. Read fresh SRAM sample → hash to 256 bits
-2. candidate = sample_hash XOR helper_mask
-3. Apply stability map (zero unstable bits)
-4. If SHA-256(candidate) == enrolled_hash → success
-5. If not: try 1-bit error correction (flip each stable bit)
-6. If still failing: try 2-bit correction
+1. Read the fresh SRAM power-on state P'
+2. C' = P' XOR helper = rep(K) XOR (P' XOR P)
+3. Majority-decode each 32-bit group → K'
+4. If SHA-256(K') == key_hash → the identity is available
+5. If not → fail closed: no re-enrollment, identity held, attestations off for this session
 
-With ~70% stable bits, reconstruction succeeds >99% of the time with 1-bit correction.
+Majority voting tolerates roughly 15 flipped bits per group. Warm boots (reset, watchdog) reconstruct trivially because the capture region keeps the previous power-on pattern.
 
 ### Mining Integration
 
-Every block submission includes a PUF attestation:
+When a board finds a block, the firmware computes an attestation for it:
 
 ```
 challenge = SHA-256(block_header || puf_key || nonce || challenge_salt)
 ```
 
-The node stores each device's PUF fingerprint (first 8 bytes of SHA-256(enrolled_key)) and can verify that submitted blocks come from genuine hardware. A GPU farm has no PUF key to include.
+The design has the node verify that response against the device's enrolled identity, so a GPU farm would have no key to include. **Status:** the firmware computes this response and logs it, but does not send it with the block, and no node verifies it — so it protects nothing on the testnet yet. How a node checks a symmetric keyed response without holding the key, and how a software-made key would be told apart from a chip-bound one, are open design questions.
 
 ### Implementation: RTC NOINIT Method
 
@@ -794,11 +793,12 @@ RTC_NOINIT_ATTR volatile uint8_t g_puf_capture[512];
 **Cold boot (power-on):** RTC SRAM has raw undefined bytes from silicon → genuine PUF sample
 **Warm boot (reset/watchdog):** RTC SRAM retained from previous boot → NOT fresh → refuse
 
-The implementation is strictly cold-boot-only:
+The implementation is fail-closed:
 
-1. **Cold boot, no enrollment** → Enroll from fresh RTC SRAM, store helper data in NVS
-2. **Cold boot, has enrollment** → Verify fresh RTC sample against NVS helper data, with 1-bit error correction for temperature/voltage drift
-3. **Warm boot** → **REFUSE. HALT. No fallback.** Device displays "PUF FAILED - HALTED" and stops. Power-cycle required.
+1. **Cold boot, no enrollment** → Enroll once: a random key is bound to the fresh RTC SRAM state; helper data is stored in NVS
+2. **Any boot, has enrollment** → Rebuild the key from the fresh SRAM sample and the NVS helper data (majority vote over repeated bits)
+3. **Key cannot be rebuilt (drift)** → **No re-enrollment.** The identity is held and attestations are off for this session; the board keeps mining. The serial command `puf reenroll` re-issues the credential for this chip.
+4. **PUF cannot be initialised at all** → **HALT.** Device displays "PUF FAILED - HALTED" and stops. Power-cycle required.
 
 There is no software path to a weak key. The `reconstruct_puf()` function that previously used MAC-derived fallback was deleted entirely. This is the Coldcard lesson: any fallback creates a downgrade attack surface.
 
@@ -806,9 +806,13 @@ There is no software path to a weak key. The `reconstruct_puf()` function that p
 
 **What's solid:**
 - PUF reads actual power-on silicon state via RTC NOINIT
-- No fallback, no warm boot mining, no MAC-derived key path
-- 1-bit error correction handles legitimate temperature/voltage drift
-- Device halts if PUF fails — no mining with compromised keys
+- No fallback and no MAC-derived key path; a failed rebuild never mints a new identity
+- Majority voting over repeated key bits handles temperature/voltage drift
+- Device halts if the PUF cannot be initialised at all; otherwise attestations simply stay off
+
+**What is not in place yet:**
+- The attestation is not sent with the block and no node verifies it, so no reward depends on hardware today
+- The attestation is a keyed hash: software holding a key can compute it, and it shows that a chip signed a block — not that the chip did the hashing
 
 **Remaining attack surfaces:**
 - **No flash encryption** (on dev devices without burned eFuses) — attacker can read NVS helper data
@@ -824,7 +828,7 @@ A proposed enhancement was mixing ADC noise, hall sensor, and temperature readin
 - Sensor readings are digital values that can be captured from one $5 ESP32 and fed to a GPU
 - One real chip as a "sensor oracle" could serve unlimited simulated nonces
 - Verification becomes fuzzy (sensor readings vary between chips)
-- The PUF already forces attackers to own physical hardware
+- The PUF is meant to force attackers to own physical hardware
 
 The hardware requirement IS the moat. Additional technical moats based on sensor readings are circumventable and add complexity without raising attack cost.
 
@@ -1032,7 +1036,7 @@ ESP32 firmware polls for new messages every 10 seconds and displays them on the 
 **Mitigation**:
 - **Natural floor**: Mining cost is $0.007/day — miners can operate at near-zero QZ price
 - **No leverage**: No lending, no staking, no derivatives — no cascading liquidations
-- **PUF binding**: Can't instant-deploy hashpower — each miner must acquire physical hardware
+- **PUF binding (design)**: Hashpower can't be deployed instantly — each miner would have to acquire physical hardware
 - **Relayer income**: Non-mining nodes earn from relay pool — economic activity beyond mining
 
 ### 12. Relayer Pool Sybil Attack
@@ -1040,7 +1044,7 @@ ESP32 firmware polls for new messages every 10 seconds and displays them on the 
 **Risk**: Attacker runs 100 fake relay nodes to capture the 10% pool.
 
 **Mitigation**:
-- **PUF-bound relays**: One relay = one PUF-registered device. No hardware, no relay income.
+- **PUF-bound relays (design)**: One relay = one PUF-registered device. No hardware, no relay income.
 - **Proof-of-relay**: Must demonstrate actual packet forwarding (cryptographic receipts)
 - **Coordinator verification**: Elected coordinator validates relay proofs before distribution
 - **Anti-cloning**: Same PUF fingerprint cannot register as both miner and relay simultaneously
@@ -1253,7 +1257,7 @@ The total energy footprint of Quartz mining is **effectively zero** when off-gri
 
 Every Quartz mining device already has the ingredients of an autonomous economic agent:
 
-- **Identity** — PUF fingerprint, impossible to impersonate or clone
+- **Identity** — PUF-derived device key, designed to be non-clonable (not enforced on the testnet yet)
 - **Income** — mining rewards flow to its quarry address
 - **Spending** — QR payment system can send QZ to any address
 - **Actuation** — GPIO relay control can trigger physical devices

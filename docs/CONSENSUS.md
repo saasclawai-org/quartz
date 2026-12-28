@@ -17,6 +17,8 @@ production a fair lottery — no validator set to capture, no minimum stake.
 
 ## The Sybil defense — PUF attestation (P2)
 
+> **Status (December 2026): not enforced.** The firmware computes a per-block attestation but does not send it, and no node checks it. The live testnet relies on a registration gate plus submit limits, which restrict who may submit without proving hardware. A cluster-based Sybil defense (boards vouching for each other over radio, coordinators that never mine) is being designed.
+
 The real innovation layer is not the mining algorithm — it is hardware
 identity. In vanilla PoW, hashrate centralizes (ASICs win). In Quartz,
 mining is bounded by hardware identity:

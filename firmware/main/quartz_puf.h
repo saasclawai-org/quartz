@@ -23,9 +23,12 @@
  * the credential for THIS chip (new random K, same physical binding).
  *
  * SECURITY:
- *   - K never leaves SRAM, never crosses the wire. The submit payload
- *     carries only per-block responses SHA256(header ‖ attest_key ‖ nonce ‖ salt),
- *     unforgeable without K.
+ *   - K never leaves the chip; it is never put on the wire. The per-block
+ *     response SHA256(header ‖ attest_key ‖ nonce ‖ salt) is unforgeable
+ *     without K.
+ *     STATUS 2026-12-28: the response is COMPUTED on a block find and logged
+ *     (main.c block-found path) but is NOT attached to the block submission,
+ *     and no node verifies it. Nothing in the reward path depends on it yet.
  *   - Helper data (stored in flash) does not reveal K or P.
  *   - Warm boots reconstruct trivially: the capture region retains the
  *     previous power-on pattern (nothing in the firmware writes it), so

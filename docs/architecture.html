@@ -64,7 +64,7 @@
   <text x="438" y="1080" class="tiny">submits · receipts</text>
   <!-- PUF moat -> utility (attestation) -->
   <path class="edge" d="M980,1100 L980,455" marker-end="url(#arr)" stroke-dasharray="4 4"/>
-  <text x="988" y="800" class="tiny" transform="rotate(90 988 800)">PUF-attested compute</text>
+  <text x="988" y="800" class="tiny" transform="rotate(90 988 800)">ESP32 compute (hardware attestation by design)</text>
 
   <!-- ═══ Band 1: Clients ═══ -->
   <rect x="20" y="90" width="1200" height="145" rx="10" class="zone"/>
@@ -104,8 +104,8 @@
   <text x="300" y="332" class="badge" fill="#166534">LIVE</text>
 
   <rect x="380" y="305" width="280" height="120" rx="8" class="node process"/>
-  <text x="404" y="332" class="label">PUF attestation receipts</text>
-  <text x="404" y="350" class="small">SHA256(puf ‖ input ‖ output ‖ model)</text>
+  <text x="404" y="332" class="label">Compute attestation receipts (demo)</text>
+  <text x="404" y="350" class="small">SHA256(key ‖ input ‖ output ‖ model)</text>
   <text x="404" y="366" class="small">unclonable silicon = the moat</text>
   <text x="404" y="386" class="small">trustless verify: v2 research</text>
   <text x="620" y="332" class="badge" fill="#166534">LIVE*</text>
@@ -203,7 +203,7 @@
   <text x="750" y="1152" class="badge" fill="#166534">LIVE*</text>
 
   <rect x="840" y="1125" width="220" height="120" rx="8" class="node risk"/>
-  <text x="864" y="1152" class="label">PUF identity</text>
+  <text x="864" y="1152" class="label">Device identity (PUF key, in firmware)</text>
   <text x="864" y="1170" class="small">unclonable per-chip key</text>
   <text x="864" y="1186" class="small">cold-boot enrollment</text>
   <text x="864" y="1206" class="small">THE moat — faking = silicon</text>

@@ -77,10 +77,10 @@
     <section id="how-it-works">
         <div class="container">
             <h2>How Quartz Mining Works</h2>
-            <p class="section-subtitle">Every block requires proof from a physical ESP32 chip. No hardware = no mining. From block 1.</p>
+            <p class="section-subtitle">Mining is designed around a hardware identity derived from each ESP32 chip. It is built into the firmware; the network does not require it yet.</p>
             <div class="grid grid-3">
-                <div class="card"><div class="icon">🔐</div><h3>PUF Hardware Binding</h3><p>SRAM PUF reads genuine silicon entropy on cold boot. Unique per chip, unclonable, not stored anywhere. No PUF = no valid block.</p></div>
-                <div class="card"><div class="icon">🚫</div><h3>GPU-Proof</h3><p>Every block needs a PUF attestation response that only a physical ESP32 can produce. A GPU farm with zero chips produces zero blocks.</p></div>
+                <div class="card"><div class="icon">🔐</div><h3>PUF Hardware Binding</h3><p>On a cold boot the firmware reads the chip's SRAM power-on state to rebuild a per-chip device key that is never stored. The network does not require this proof yet.</p></div>
+                <div class="card"><div class="icon">🚫</div><h3>GPU-Proof (Design Goal)</h3><p>The design has every block carry an attestation from a real chip, so hashpower alone is not enough. Today the testnet relies on registration and submit limits instead.</p></div>
                 <div class="card"><div class="icon">💚</div><h3>Ultra Low Power</h3><p>ESP32 draws 1.2W while mining. That's less than a phone charger. Solar, wind, USB — if it produces 1.2W, it can mine Quartz.</p></div>
                 <div class="card"><div class="icon">🛡️</div><h3>Quantum-Safe Wallets</h3><p>WOTS+ hash-based signatures. Immune to Shor's algorithm. No elliptic curves to break when quantum computers arrive. <a href="/quantum-safe-cryptocurrency.html">Why WOTS+ →</a></p></div>
                 <div class="card"><div class="icon">📡</div><h3>ESP-NOW + LoRa Mesh</h3><p>ESP-NOW for LAN clusters (~200m, ~15 TPS ceiling, zero extra hardware). LoRa for WAN backbone (2–15km, off-grid). Mine with no internet at all.</p></div>
