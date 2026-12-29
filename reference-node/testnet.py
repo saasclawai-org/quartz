@@ -1873,6 +1873,47 @@ def _load_allowed_miners():
     return addrs
 
 
+# === 2026-12-29: coordinator list (Norman's decision — phase 1) ===
+# A coordinator hands in OTHER boards' finds: it is the submitter, the
+# matched template's coinbase pays the finder. A coordinator-only wallet may
+# not mine — a submit on its OWN template is refused at /mining/submit, and
+# /mining/register refuses coordinator wallets. No API writes this file yet:
+# who may become a coordinator is an open rule question, so it is managed by
+# hand like the miner list. Hot-reloads on mtime.
+COORDINATORS_PATH = os.environ.get('QUARTZ_COORDINATORS_FILE',
+                                   '/srv/quartz-node/coordinators.json')
+_coordinators_cache = {'mtime': None, 'set': frozenset()}
+
+
+def _load_coordinators():
+    try:
+        mtime = os.path.getmtime(COORDINATORS_PATH)
+    except OSError:
+        return frozenset()
+    if _coordinators_cache['mtime'] == mtime:
+        return _coordinators_cache['set']
+    try:
+        with open(COORDINATORS_PATH) as f:
+            data = json.load(f)
+        addrs = frozenset(a for a in (data if isinstance(data, list)
+                                      else data.get('addresses', []))
+                          if isinstance(a, str) and a)
+    except Exception as e:
+        print("⛏ coordinator list load failed (%s) — keeping previous list" % e, flush=True)
+        return _coordinators_cache['set']
+    _coordinators_cache['mtime'] = mtime
+    _coordinators_cache['set'] = addrs
+    return addrs
+
+
+def _coordinator_self_mine(miner_addr, template_addr, miners, coordinators):
+    """True when a coordinator-only submitter hands in a find on its OWN
+    template (the coinbase would pay the submitter): coordinators do not
+    mine. An address that is also on the miner list is a miner and may."""
+    return (bool(miner_addr) and miner_addr in coordinators
+            and miner_addr not in miners and template_addr == miner_addr)
+
+
 # === 2026-12-14 v2: registered mining keys (keyed-gate verification) ===
 # address → mining key (hex). Managed by the hardware track; hot-reloads.
 # v090.2: env-overridable — standby nodes (Pi bundle) ship their own copy at
@@ -2753,6 +2794,12 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                 'total_hashrate': total_hps,
             })
 
+        elif path == '/api/v1/coordinators':
+            """Coordinator list (2026-12-29): wallets allowed to hand in other
+            boards' finds. Read-only — the file is managed by hand."""
+            _cs = sorted(_load_coordinators())
+            self.json_response({'coordinators': _cs, 'count': len(_cs)})
+
         elif path == '/api/v1/mesh/edges':
             """Observed ESP-NOW mesh relay edges (2026-12-13): (finder,
             relayer) pairs recorded when a mesh-relayed submission
@@ -3014,6 +3061,9 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             # they are marked stale and re-read once the files are on disk.
             with _MINER_REG_LOCK:
                 _km = dict(_load_miner_keys())
+                if _addr in _load_coordinators() and _addr not in _load_allowed_miners():
+                    self.json_error(409, "Address is a coordinator — coordinators do not mine")
+                    return
                 if _addr in _km and _km[_addr] != _key:
                     self.json_error(409, "Address already registered with a different key")
                     return
@@ -3061,7 +3111,9 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
             # fix. Blocks from addresses not on the hardware track's registry
             # never land (the emulator can poll all it wants; its submits are
             # rejected at the door, before any PoW verification).
-            if miner_addr not in _load_allowed_miners():
+            _miners_now = _load_allowed_miners()
+            _coord_now = _load_coordinators()
+            if miner_addr not in _miners_now and miner_addr not in _coord_now:
                 print("⛏ SUBMIT REJECTED: %s not registered (allowlist)"
                       % miner_addr[:16], flush=True)
                 self.json_error(403, "Address not registered — contact the hardware track")
@@ -3244,6 +3296,11 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                         _reject = 'unknown template (stale or unserved)'
                     elif _n is None:
                         _reject = 'bad nonce'
+                    elif _coordinator_self_mine(miner_addr, _tpl.get('address') or '',
+                                                _miners_now, _coord_now):
+                        _reject = 'coordinator wallets do not mine'
+                        print("⛏ SUBMIT REJECTED: %s is a coordinator — own-template find refused"
+                              % (miner_addr or '-')[:16], flush=True)
                     if _reject:
                         _vs = getattr(self.chain, '_verify_stats', None)
                         if _vs is not None:
