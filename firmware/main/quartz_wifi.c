@@ -562,7 +562,9 @@ const char *quartz_wifi_get_ip(void) {
 /* Simple HTTP GET/POST using raw sockets (avoids esp_http_client deps) */
 
 static int http_request(const char *method, const char *path,
-                         const char *body, char *response, size_t resp_size) {
+                         const char *body, char *response, size_t resp_size,
+                         int *status_out) {
+    if (status_out) *status_out = 0;
     if (!s_got_ip) return -1;
 
     int sock = socket(AF_INET, SOCK_STREAM, 0);
@@ -619,6 +621,16 @@ static int http_request(const char *method, const char *path,
     response[total] = '\0';
     close(sock);
 
+    /* phase1-A: surface the HTTP status code to callers — the reply body
+     * alone used to be the only signal, so a 403 refusal was
+     * indistinguishable from a 200 accept. */
+    if (status_out) {
+        if (strncmp(response, "HTTP/", 5) == 0) {
+            const char *sp = strchr(response, ' ');
+            if (sp) *status_out = atoi(sp + 1);
+        }
+    }
+
     /* Find body (after \r\n\r\n) */
     char *resp_body = strstr(response, "\r\n\r\n");
     if (resp_body) {
@@ -636,7 +648,7 @@ static int http_request(const char *method, const char *path,
 /* Public wrapper for HTTP requests (used by agent module) */
 int quartz_http_request(const char *method, const char *path,
                          const char *body, char *response, size_t resp_size) {
-    return http_request(method, path, body, response, resp_size);
+    return http_request(method, path, body, response, resp_size, NULL);
 }
 
 /* Simple JSON value extraction (finds "key":"value" or "key":number) */
@@ -702,7 +714,7 @@ int quartz_mining_get_work_for(const char *address, qz_block_template_t *tmpl) {
              NODE_PATH_WORK, address, (unsigned long)g_last_hps);
 
     char response[2048];
-    int n = http_request("GET", path, NULL, response, sizeof(response));
+    int n = http_request("GET", path, NULL, response, sizeof(response), NULL);
     if (n <= 0) {
         ESP_LOGW(TAG, "get_work HTTP failed (%d)", n);
         quartz_ota_note_poll_failed();   /* v090: OTA confirm streak resets */
@@ -742,7 +754,10 @@ int quartz_mining_get_work(qz_block_template_t *tmpl) {
 }
 
 int quartz_mining_submit(const char *job_id, uint64_t nonce, const uint8_t header[80],
-                         const uint8_t *gate_states) {
+                         const uint8_t *gate_states, char *reason, size_t reason_sz,
+                         uint32_t *landed_height) {
+    if (reason && reason_sz) reason[0] = '\0';
+    if (landed_height) *landed_height = 0;
     if (!quartz_wifi_is_connected()) return -1;
 
     /* Get wallet address and current hashrate for node tracking */
@@ -769,31 +784,55 @@ int quartz_mining_submit(const char *job_id, uint64_t nonce, const uint8_t heade
         job_id, (unsigned long long)nonce, header_hex, addr ? addr : "", (unsigned long)g_last_hps, gates_hex);
 
     char response[512];
-    int n = http_request("POST", NODE_PATH_SUBMIT, body, response, sizeof(response));
+    int http_status = 0;
+    int n = http_request("POST", NODE_PATH_SUBMIT, body, response, sizeof(response),
+                         &http_status);
     if (n <= 0) {
         ESP_LOGW(TAG, "submit HTTP failed (%d)", n);
+        /* transport-level: no HTTP reply to judge — caller may stash/retry */
         return -2;
     }
 
-    /* Check for acceptance */
-    char status[32];
-    if (json_find_string(response, "status", status, sizeof(status))) {
-        if (strcmp(status, "accepted") == 0) {
-            ESP_LOGI(TAG, "✅ Share accepted!");
-            g_mining_state = QZ_MINING_SUBMITTED;
-            return 0;
-        } else {
-            ESP_LOGW(TAG, "❌ Share rejected: %s", status);
-            return -3;
+    /* phase1-A: landed ONLY on 2xx + "status" accepted/adopted. The node's
+     * adopt mode replies "adopted" (templates mode: "accepted"); the old
+     * code treated any reply without a "status" key as success, so a 403
+     * allowlist refusal printed "accepted". */
+    char status[32] = {0};
+    bool have_status = json_find_string(response, "status", status, sizeof(status));
+    bool landed = http_status >= 200 && http_status < 300 && have_status &&
+                  (strcmp(status, "accepted") == 0 || strcmp(status, "adopted") == 0);
+    if (landed) {
+        ESP_LOGI(TAG, "✅ Share accepted!");
+        g_mining_state = QZ_MINING_SUBMITTED;
+        /* phase1-B: landed height for the mesh RESULT report (both the
+         * adopt-mode and templates-mode success replies carry it) */
+        if (landed_height) {
+            int bh = 0;
+            *landed_height = json_find_int(response, "block_height", &bh)
+                                 ? (uint32_t)bh : 0;
         }
+        return 0;
     }
 
-    return 0;
+    /* Rejection — carry the node's reason (json_error writes {"error": msg})
+     * so callers can show it and skip the stash. */
+    char err[96];
+    if (!json_find_string(response, "error", err, sizeof(err)) &&
+        !json_find_string(response, "reason", err, sizeof(err))) {
+        snprintf(err, sizeof(err), "%s",
+                 have_status ? status :
+                 (http_status ? "no reason given" : "unreadable reply"));
+    }
+    if (reason && reason_sz) {
+        snprintf(reason, reason_sz, "HTTP %d: %s", http_status, err);
+    }
+    ESP_LOGW(TAG, "❌ Share refused (HTTP %d): %s", http_status, err);
+    return -3;   /* node refusal — definitive, caller must not stash */
 }
 
 bool quartz_mining_node_reachable(void) {
     char response[256];
-    int n = http_request("GET", NODE_PATH_INFO, NULL, response, sizeof(response));
+    int n = http_request("GET", NODE_PATH_INFO, NULL, response, sizeof(response), NULL);
     return n > 0;
 }
 
@@ -838,7 +877,7 @@ int quartz_messages_get_latest(qz_message_t *msg) {
     if (!quartz_wifi_is_connected()) return -1;
 
     char response[4096];
-    int n = http_request("GET", NODE_PATH_MESSAGES, NULL, response, sizeof(response));
+    int n = http_request("GET", NODE_PATH_MESSAGES, NULL, response, sizeof(response), NULL);
     if (n <= 0) return -2;
 
     /* Find messages array */
@@ -901,7 +940,7 @@ int quartz_messages_send(const char *from, const char *to, const char *text) {
         from ? from : "", to ? to : "", text);
 
     char response[512];
-    int n = http_request("POST", NODE_PATH_MSG_SEND, body, response, sizeof(response));
+    int n = http_request("POST", NODE_PATH_MSG_SEND, body, response, sizeof(response), NULL);
     if (n <= 0) {
         ESP_LOGW(TAG, "Message send failed (%d)", n);
         return -3;

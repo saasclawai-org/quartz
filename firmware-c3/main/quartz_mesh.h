@@ -39,10 +39,16 @@ extern "C" {
 #define QZ_MESH_PEER_LIST   0x04   /* Peer list sync */
 #define QZ_MESH_ACK         0x05   /* Acknowledgement */
 #define QZ_MESH_WORK_REQ    0x06   /* v076: headless board requests work paying ITS wallet address */
+/* phase1-B: anchor → finder report — what happened to the find we relayed
+ * for you (directed unicast; see qz_mesh_result_t) */
+#define QZ_MESH_RESULT      0x07
 
 /* Capabilities flags (in HELLO) */
 #define QZ_CAP_HAS_WIFI    0x01   /* This board has WiFi connection to node */
 #define QZ_CAP_IS_MINING   0x02   /* This board is actively mining */
+/* phase1-B: cluster anchor — pauses own mining, serves WORK_REQ, relays
+ * each heard FOUND exactly once, reports results back to finders */
+#define QZ_CAP_IS_ANCHOR   0x04
 
 /* ============================================================
  * Data structures
@@ -89,6 +95,23 @@ typedef struct {
     uint8_t  mac[6];        /* Requester MAC (for the directed reply) */
     char     address[40];   /* Requester's payout address */
 } __attribute__((packed)) qz_mesh_work_req_t;
+
+/* Result packet (1 + 16 + 8 + 1 + 4 = 30 bytes) — phase1-B: sent DIRECTED
+ * to the finder's MAC by an anchor that submitted the finder's FOUND to
+ * the node. header_prefix is the first 16 bytes of the 80-byte mined
+ * header — enough for the finder to match its find without shipping all
+ * 80 bytes. */
+#define QZ_RESULT_LANDED   0x01   /* relay landed — node accepted/adopted */
+#define QZ_RESULT_REFUSED  0x02   /* node refused the relay (definitive) */
+#define QZ_RESULT_FAILED   0x03   /* transport failure — never reached the node */
+
+typedef struct {
+    uint8_t  type;               /* QZ_MESH_RESULT */
+    uint8_t  header_prefix[16];  /* first 16 bytes of the mined header */
+    uint64_t nonce;              /* nonce that was submitted */
+    uint8_t  outcome;            /* QZ_RESULT_* */
+    uint32_t height;             /* landed block height (0 = not landed) */
+} __attribute__((packed)) qz_mesh_result_t;
 
 /* ============================================================
  * API
@@ -143,8 +166,45 @@ void quartz_mesh_send_work_to(const uint8_t mac[6], const qz_block_template_t *t
  * Check if we received a found block from a mesh peer.
  * Returns 0 and fills header/nonce if available, -1 otherwise.
  * The caller should submit this to the node on behalf of the peer.
+ * src_mac (if non-NULL) receives the finder's MAC — phase1-B anchors use
+ * it to send a directed QZ_MESH_RESULT back.
  */
-int quartz_mesh_get_found(uint8_t header[80], uint64_t *nonce);
+int quartz_mesh_get_found(uint8_t header[80], uint64_t *nonce, uint8_t src_mac[6]);
+
+/**
+ * phase1-B: cluster anchor mode (serial 'anchor on|off', NVS-stored,
+ * default off). While on, the caller pauses its own mining and instead
+ * relays each heard FOUND exactly once (dedupe on header+nonce) and
+ * serves WORK_REQ; HELLO announces QZ_CAP_IS_ANCHOR instead of
+ * QZ_CAP_IS_MINING.
+ */
+void quartz_mesh_set_anchor(bool on);
+bool quartz_mesh_anchor_active(void);
+
+/**
+ * phase1-B: send a directed RESULT to the finder's MAC reporting what
+ * happened to its find after the anchor submitted it (outcome + landed
+ * height).
+ */
+void quartz_mesh_send_result(const uint8_t finder_mac[6], const uint8_t header[80],
+                             uint64_t nonce, uint8_t outcome, uint32_t height);
+
+/**
+ * phase1-C: member side — true while an anchor (a peer whose HELLO
+ * announced QZ_CAP_IS_ANCHOR) is in the peer table. Members keep their
+ * own FOUND relay suppressed while this holds so one board submits per
+ * find; the anchor's RESULT frame carries the verdict back.
+ */
+bool quartz_mesh_anchor_present(void);
+
+/**
+ * phase1-C: member side — consume a directed RESULT frame from an
+ * anchor (verdict on our find). Returns 0 and fills header_prefix/
+ * nonce/outcome/height when a report is pending (any out-param may be
+ * NULL), -1 otherwise.
+ */
+int quartz_mesh_get_result(uint8_t header_prefix[16], uint64_t *nonce,
+                           uint8_t *outcome, uint32_t *height);
 
 /**
  * Update our capabilities (re-broadcast HELLO with new caps).

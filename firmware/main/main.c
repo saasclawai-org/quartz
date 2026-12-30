@@ -622,6 +622,14 @@ static void quartz_serial_command(const char *cmd)
         char rreply[192];
         quartz_pay_relay_cmd(rarg, rreply, sizeof(rreply));
         ESP_LOGI(TAG, "%s", rreply);
+    } else if (strcasecmp(cmd, "anchor on") == 0) {
+        quartz_mesh_set_anchor(true);
+    } else if (strcasecmp(cmd, "anchor off") == 0) {
+        quartz_mesh_set_anchor(false);
+    } else if (strcasecmp(cmd, "anchor") == 0 || strcasecmp(cmd, "anchor status") == 0) {
+        ESP_LOGI(TAG, "Anchor mode: %s", quartz_mesh_anchor_active() ?
+                 "ON — own mining paused, serving work + relaying cluster finds" :
+                 "off ('anchor on' to serve the cluster)");
     } else if (strcasecmp(cmd, "help") == 0) {
         ESP_LOGI(TAG, "Commands:");
         ESP_LOGI(TAG, "  address              show wallet address");
@@ -634,6 +642,7 @@ static void quartz_serial_command(const char *cmd)
         ESP_LOGI(TAG, "  wifi                 wipe WiFi + node, reboot to portal");
         ESP_LOGI(TAG, "  relay [price_qz [sec] [fast|safe]]  pay-to-trigger GPIO relay (0-conf default)");
         ESP_LOGI(TAG, "  ble [on|off]           pair-mode BLE window (5 min) for app pairing");
+        ESP_LOGI(TAG, "  anchor [on|off]        cluster anchor mode — pause own mining, relay peer finds");
     } else if (cmd[0] != '\0') {
         ESP_LOGW(TAG, "Unknown command: '%s' — type 'help'", cmd);
     }
@@ -711,6 +720,127 @@ static void deferred_wifi_task(void *arg) {
                                 (quartz_wifi_is_connected() ? QZ_CAP_HAS_WIFI : 0));
     }
     vTaskDelete(NULL);
+}
+
+/* phase1-A: submit-result feedback on the display. A 403 allowlist refusal
+ * is the "prints accepted, earns nothing" trap — show a persistent NOT
+ * REGISTERED line on the mining screen; any landed share clears it.
+ * No-op on headless targets. */
+static void mining_submit_warn(int rc, const char *reason) {
+#ifdef QUARTZ_HAS_DISPLAY
+    if (rc == 0) {
+        quartz_display_set_warning(NULL);
+    } else if (rc == -3 && reason && strstr(reason, "not registered")) {
+        quartz_display_set_warning("NOT REGISTERED");
+    }
+#else
+    (void)rc; (void)reason;
+#endif
+}
+
+/* phase1-B: anchor duties — relay cluster finds (mesh RX dedupes repeats),
+ * serve WORK_REQ, report each relay's verdict to the finder via a directed
+ * RESULT frame, keep HELLO alive. Runs ~1 Hz from the mining loop while
+ * anchor mode is on. */
+static void anchor_service(uint32_t now) {
+    static uint32_t last_run = 0;
+    if (now - last_run < 1) return;
+    last_run = now;
+
+    if (quartz_wifi_is_connected()) {
+        uint8_t m_header[80];
+        uint64_t m_nonce;
+        uint8_t finder[6];
+        if (quartz_mesh_get_found(m_header, &m_nonce, finder) == 0) {
+            ESP_LOGI(TAG, "⚓ Relaying cluster find (nonce %llu) from %02x:%02x:%02x:%02x:%02x:%02x",
+                     (unsigned long long)m_nonce,
+                     finder[0], finder[1], finder[2], finder[3], finder[4], finder[5]);
+            char reason[128];
+            uint32_t landed_height = 0;
+            int rc = quartz_mining_submit("mesh", m_nonce, m_header, NULL,
+                                          reason, sizeof(reason), &landed_height);
+            uint8_t outcome;
+            if (rc == 0) {
+                ESP_LOGI(TAG, "✅ Cluster find relayed — landed at height %u", landed_height);
+                outcome = QZ_RESULT_LANDED;
+                mining_submit_warn(rc, reason);
+            } else if (rc == -3) {
+                /* Node refused (allowlist/fork race/coordinator rule) —
+                 * the finder learns via RESULT; relays are never stashed */
+                ESP_LOGW(TAG, "Cluster find refused: %s", reason);
+                outcome = QZ_RESULT_REFUSED;
+                mining_submit_warn(rc, reason);
+            } else {
+                ESP_LOGW(TAG, "Cluster find relay failed (%d)", rc);
+                outcome = QZ_RESULT_FAILED;
+            }
+            quartz_mesh_send_result(finder, m_header, m_nonce, outcome, landed_height);
+        }
+
+        /* v076: serve pending work request — fetch a template paying the
+         * REQUESTER's address, send it directed (existing path) */
+        char req_addr[40];
+        uint8_t req_mac[6];
+        if (quartz_mesh_get_work_req(req_addr, req_mac) == 0) {
+            qz_block_template_t rt;
+            if (quartz_mining_get_work_for(req_addr, &rt) == 0) {
+                quartz_mesh_send_work_to(req_mac, &rt);
+                ESP_LOGI(TAG, "📡 Served work req (block %d) → %s",
+                         rt.height, req_addr);
+            }
+        }
+
+        /* v079/v080: pay-to-trigger watch keeps running while anchored.
+         * Poll only if already initialized — quartz_pay_init again would
+         * disarm the watch ("once: re-init disarms"). */
+        static uint32_t last_pay_poll = 0;
+        if (now - last_pay_poll >= 5) {
+            last_pay_poll = now;
+ #ifndef QUARTZ_QEMU_BENCH
+            if (quartz_pay_is_initialized()) quartz_pay_poll();
+ #endif
+        }
+    }
+
+    /* Mesh maintenance — HELLO keepalive (IS_ANCHOR caps) + peer prune */
+    quartz_mesh_step(xTaskGetTickCount() / pdMS_TO_TICKS(1000));
+}
+
+/* phase1-C: the anchor's verdict on a find we broadcast (directed RESULT
+ * frame) — serial detail on every target, mining-screen status line
+ * (~60 s) where a display exists. */
+static void mesh_result_report(uint8_t outcome, uint32_t height, uint64_t nonce) {
+    switch (outcome) {
+    case QZ_RESULT_LANDED:
+        ESP_LOGI(TAG, "✅ Cluster find landed at height %u (nonce %llu)", height,
+                 (unsigned long long)nonce);
+#ifdef QUARTZ_HAS_DISPLAY
+        {
+            char rmsg[24];
+            snprintf(rmsg, sizeof(rmsg), "LANDED #%u", height);
+            quartz_display_set_result(rmsg, true);
+        }
+#endif
+        break;
+    case QZ_RESULT_REFUSED:
+        ESP_LOGW(TAG, "❌ Cluster find refused by the node (nonce %llu)",
+                 (unsigned long long)nonce);
+#ifdef QUARTZ_HAS_DISPLAY
+        quartz_display_set_result("FIND REFUSED", false);
+#endif
+        break;
+    case QZ_RESULT_FAILED:
+        ESP_LOGW(TAG, "⚠️ Anchor relay failed — find never reached the node (nonce %llu)",
+                 (unsigned long long)nonce);
+#ifdef QUARTZ_HAS_DISPLAY
+        quartz_display_set_result("RELAY FAILED", false);
+#endif
+        break;
+    default:
+        ESP_LOGW(TAG, "Cluster RESULT outcome %u (nonce %llu, height %u)",
+                 outcome, (unsigned long long)nonce, height);
+        break;
+    }
 }
 
 static void mining_task(void *pvParameters) {
@@ -1237,6 +1367,22 @@ static void mining_task(void *pvParameters) {
         quartz_serial_poll();
         /* Fetch new work every 30 seconds or on first iteration */
         uint32_t now = esp_timer_get_time() / 1000000;
+        /* phase1-B: anchor mode — the board stops mining itself and works
+         * for the cluster instead: relay heard finds, serve WORK_REQ,
+         * announce IS_ANCHOR. Serial stays live ('anchor off' resumes). */
+        if (quartz_mesh_anchor_active()) {
+            anchor_service(now);
+#ifdef QUARTZ_HAS_DISPLAY
+            poll_buttons();
+            /* If on payment screen, keep the QR up (same as mining path) */
+            if (quartz_display_get_screen() == QZ_SCREEN_PAYMENT) {
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
+#endif
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
         if (quartz_wifi_is_connected() && (!have_work || (now - last_work_fetch) > 30)) {
             int rc = quartz_mining_get_work(&tmpl);
             if (rc == 0) {
@@ -1291,10 +1437,18 @@ static void mining_task(void *pvParameters) {
                 pend.valid = false;
             } else if (quartz_wifi_is_connected() && (now - pend.last_try) >= 5) {
                 pend.last_try = now;
+                char reason[128];
                 int rc = quartz_mining_submit(pend.job_id, pend.nonce, pend.header,
-                                              pend.gate_states);
+                                              pend.gate_states, reason, sizeof(reason),
+                                              NULL);
                 if (rc == 0) {
                     ESP_LOGI(TAG, "Stashed block #%u ACCEPTED after retry (+42 QZ)", pend.height);
+                    pend.valid = false;
+                    mining_submit_warn(rc, reason);
+                } else if (rc == -3) {
+                    /* Node refused the stashed share (allowlist/fork race/
+                     * coordinator rule) — definitive: stop retrying (phase1-A) */
+                    ESP_LOGW(TAG, "Stashed block #%u refused: %s — dropped", pend.height, reason);
                     pend.valid = false;
                 } else {
                     ESP_LOGW(TAG, "Stash retry failed (%d), trying again in 5s", rc);
@@ -1340,11 +1494,21 @@ static void mining_task(void *pvParameters) {
                     /* Share block find with mesh peers */
                     quartz_mesh_share_found(header, nonce);
 
-                    /* Submit to node (v071: stash for retry if offline or submit fails) */
+                    /* Submit to node (v071 + phase1-A: stash for retry on
+                     * transport failure only — a node refusal is definitive,
+                     * never stash it) */
                     if (quartz_wifi_is_connected()) {
-                        int rc = quartz_mining_submit(tmpl.job_id, nonce, header, gate_states);
+                        char reason[128];
+                        int rc = quartz_mining_submit(tmpl.job_id, nonce, header, gate_states,
+                                                      reason, sizeof(reason), NULL);
                         if (rc == 0) {
                             ESP_LOGI(TAG, "Block submitted and accepted!");
+                            mining_submit_warn(rc, reason);
+                        } else if (rc == -3) {
+                            /* Node refused (allowlist, keyed gates, fork race,
+                             * coordinator rule) — log the reason, no stash */
+                            ESP_LOGW(TAG, "Node refused block #%u: %s", tmpl.height, reason);
+                            mining_submit_warn(rc, reason);
                         } else {
                             ESP_LOGW(TAG, "Submit failed (%d) - stashing block #%u", rc, tmpl.height);
                             pend.valid = true;
@@ -1427,15 +1591,43 @@ static void mining_task(void *pvParameters) {
             /* Update BLE stats for phone app */
             quartz_ble_update_stats(s_hash_count, hps, s_blocks_found, uptime);
 
-            /* Check for mesh-found blocks from peers — relay to node */
+            /* phase1-C: consume the anchor's RESULT verdict on one of our
+             * finds — runs regardless of WiFi state (a headless finder on
+             * mesh work gets results too) */
+            uint64_t r_nonce;
+            uint8_t r_outcome;
+            uint32_t r_height;
+            if (quartz_mesh_get_result(NULL, &r_nonce, &r_outcome, &r_height) == 0) {
+                mesh_result_report(r_outcome, r_height, r_nonce);
+            }
+
+            /* Check for mesh-found blocks from peers — relay to node.
+             * phase1-C: while an anchor (HELLO with IS_ANCHOR) is in the
+             * peer table it relays cluster finds itself (deduped, with
+             * RESULT feedback) — a member relaying too is the
+             * multi-submitter storm the node rejects (~7.5 submits per
+             * find), so consume the frame and leave the submit to it. */
             if (quartz_wifi_is_connected()) {
                 uint8_t m_header[80];
                 uint64_t m_nonce;
-                if (quartz_mesh_get_found(m_header, &m_nonce) == 0) {
+                if (quartz_mesh_anchor_present()) {
+                    if (quartz_mesh_get_found(m_header, &m_nonce, NULL) == 0) {
+                        ESP_LOGI(TAG, "⚓ Anchor in cluster — leaving heard find (nonce %llu) to the anchor",
+                                 (unsigned long long)m_nonce);
+                    }
+                } else if (quartz_mesh_get_found(m_header, &m_nonce, NULL) == 0) {
                     ESP_LOGI(TAG, "📡 Relaying mesh peer's block to node (nonce %llu)", m_nonce);
-                    int rc = quartz_mining_submit("mesh", m_nonce, m_header, NULL);
+                    char reason[128];
+                    int rc = quartz_mining_submit("mesh", m_nonce, m_header, NULL,
+                                                  reason, sizeof(reason), NULL);
                     if (rc == 0) {
                         ESP_LOGI(TAG, "✅ Mesh block relayed successfully!");
+                        mining_submit_warn(rc, reason);
+                    } else if (rc == -3) {
+                        /* Refused (allowlist/fork race/coordinator rule) —
+                         * report the node's reason; relays are never stashed */
+                        ESP_LOGW(TAG, "Mesh relay refused: %s", reason);
+                        mining_submit_warn(rc, reason);
                     } else {
                         ESP_LOGW(TAG, "Mesh block relay failed (%d)", rc);
                     }

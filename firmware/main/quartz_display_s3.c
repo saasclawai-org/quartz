@@ -427,6 +427,28 @@ static void short_addr_fmt(const char *addr, int lead, int tail, char *out, size
     }
 }
 
+/* phase1-A: persistent warning line for the mining screen */
+static char s_warn_line[24] = {0};
+
+void quartz_display_set_warning(const char *msg) {
+    if (!msg || !msg[0]) { s_warn_line[0] = '\0'; return; }
+    snprintf(s_warn_line, sizeof(s_warn_line), "%s", msg);
+}
+
+/* phase1-C: cluster RESULT verdict — what the anchor reported about our
+ * relayed find. Shares the warning slot; fresh (~60 s) wins, then the
+ * persistent warning (if any) returns. */
+static char s_result_line[24] = {0};
+static bool s_result_ok = false;
+static uint32_t s_result_until = 0;
+
+void quartz_display_set_result(const char *msg, bool ok) {
+    if (!msg || !msg[0]) { s_result_line[0] = '\0'; s_result_until = 0; return; }
+    snprintf(s_result_line, sizeof(s_result_line), "%s", msg);
+    s_result_ok = ok;
+    s_result_until = (uint32_t)(esp_timer_get_time() / 1000000) + 60;
+}
+
 void quartz_display_mining_stats(
     uint32_t hash_count, uint32_t hash_rate,
     uint32_t blocks_found, uint32_t uptime_sec,
@@ -466,6 +488,17 @@ void quartz_display_mining_stats(
     text8(2, y, buf, QZ_COLOR_GREEN, QZ_COLOR_BLACK);
     snprintf(buf, sizeof(buf), "%.2fV", s_vbat);
     text8(84, y, buf, s_batt_usb ? QZ_COLOR_CYAN : QZ_COLOR_ORANGE, QZ_COLOR_BLACK);
+
+    /* phase1-A: persistent warning (NOT REGISTERED on a 403 refusal).
+     * phase1-C: a fresh cluster RESULT verdict holds the same line
+     * ~60 s — newer news wins, then the warning returns. */
+    uint32_t disp_now_s = (uint32_t)(esp_timer_get_time() / 1000000);
+    if (s_result_line[0] && disp_now_s < s_result_until) {
+        text8(2, DISP_H - 9, s_result_line,
+              s_result_ok ? QZ_COLOR_GREEN : QZ_COLOR_RED, QZ_COLOR_BLACK);
+    } else if (s_warn_line[0]) {
+        text8(2, DISP_H - 9, s_warn_line, QZ_COLOR_ORANGE, QZ_COLOR_BLACK);
+    }
 
     s_anim++;
     ssd_flush();

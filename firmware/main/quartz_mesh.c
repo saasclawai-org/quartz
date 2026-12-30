@@ -49,6 +49,51 @@ static bool s_rx_found_valid = false;
 static qz_mesh_work_req_t s_rx_req;
 static bool s_rx_req_valid = false;
 
+/* phase1-B: cluster anchor mode (serial 'anchor on|off', NVS-persisted) */
+static volatile bool s_anchor = false;
+/* caps as requested via update_caps — the anchor override is applied on
+ * top, so 'anchor off' can restore the requested caps exactly */
+static uint8_t s_caps_req = 0;
+/* source MAC of the buffered FOUND frame — the directed RESULT goes here */
+static uint8_t s_rx_found_src[6];
+
+/* phase1-B: anchor relay dedupe — FNV-1a fingerprint over header+nonce,
+ * ring of 32. A repeated FOUND frame is ignored so each find is relayed
+ * exactly once (multi-member storms re-deliver the same find). */
+#define QZ_MESH_DEDUPE_N 32
+static uint64_t s_seen_fp[QZ_MESH_DEDUPE_N];
+static int s_seen_pos = 0;
+
+static uint64_t found_fingerprint(const uint8_t header[80], uint64_t nonce) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (int i = 0; i < 80; i++) { h ^= header[i]; h *= 0x100000001b3ULL; }
+    for (int i = 0; i < 8; i++) {
+        h ^= (nonce >> (i * 8)) & 0xFFULL;
+        h *= 0x100000001b3ULL;
+    }
+    return h ? h : 1;   /* 0 is the empty-ring sentinel — never emit it */
+}
+
+static bool anchor_already_seen(uint64_t fp) {
+    for (int i = 0; i < QZ_MESH_DEDUPE_N; i++) {
+        if (s_seen_fp[i] == fp) return true;
+    }
+    return false;
+}
+
+/* phase1-B: caps announced in HELLO — an anchor drops IS_MINING and
+ * raises IS_ANCHOR (it does not mine, but serves the cluster). */
+static void apply_anchor_caps(void) {
+    s_caps = s_anchor
+        ? (uint8_t)((s_caps_req & (uint8_t)~QZ_CAP_IS_MINING) | QZ_CAP_IS_ANCHOR)
+        : s_caps_req;
+}
+
+/* phase1-C: directed RESULT from an anchor — its verdict on a find we
+ * broadcast (single slot; the mining loop consumes + displays it) */
+static qz_mesh_result_t s_rx_result;
+static bool s_rx_result_valid = false;
+
 /* ============================================================
  * Peer management
  * ============================================================ */
@@ -147,6 +192,19 @@ static void on_recv(const esp_now_recv_info_t *info, const uint8_t *data, int le
         if (len < (int)sizeof(qz_mesh_found_t)) break;
         if (!(s_caps & QZ_CAP_HAS_WIFI)) break;  /* only connected peers can submit */
         const qz_mesh_found_t *f = (const qz_mesh_found_t *)data;
+        memcpy(s_rx_found_src, src, 6);
+        if (s_anchor) {
+            /* phase1-B: relay each find exactly once — drop repeats */
+            uint64_t fp = found_fingerprint(f->header, f->nonce);
+            if (anchor_already_seen(fp)) {
+                ESP_LOGI(TAG, "Duplicate find (nonce %llu) — already relayed",
+                         (unsigned long long)f->nonce);
+                break;
+            }
+            s_seen_fp[s_seen_pos] = fp;
+            s_seen_pos = (s_seen_pos + 1) % QZ_MESH_DEDUPE_N;
+            add_peer(src, 0, 0, now);  /* know the finder for the directed RESULT */
+        }
         memcpy(s_rx_found.header, f->header, 80);
         s_rx_found.nonce = f->nonce;
         s_rx_found_valid = true;
@@ -162,6 +220,18 @@ static void on_recv(const esp_now_recv_info_t *info, const uint8_t *data, int le
         add_peer(src, 0, 0, now);  /* know the requester for the directed reply */
         ESP_LOGI(TAG, "Work request from %02x%02x%02x%02x%02x%02x",
                  src[0], src[1], src[2], src[3], src[4], src[5]);
+        break;
+    }
+
+    case QZ_MESH_RESULT: {
+        /* phase1-C: directed verdict from an anchor that relayed our
+         * find — buffered for the mining loop (screen + serial). No
+         * caps gate: a headless finder on mesh work gets results too. */
+        if (len < (int)sizeof(qz_mesh_result_t)) break;
+        memcpy(&s_rx_result, data, sizeof(s_rx_result));
+        s_rx_result_valid = true;
+        ESP_LOGI(TAG, "RESULT from anchor (outcome %u, height %u)",
+                 s_rx_result.outcome, s_rx_result.height);
         break;
     }
 
@@ -231,6 +301,14 @@ int quartz_mesh_init(void) {
     /* Get our MAC */
     esp_wifi_get_mac(WIFI_IF_STA, s_mymac);
 
+    /* phase1-B: restore anchor mode (serial 'anchor on|off' persists) */
+    nvs_handle_t nh;
+    if (nvs_open("qz_mesh", NVS_READONLY, &nh) == ESP_OK) {
+        uint8_t a = 0;
+        if (nvs_get_u8(nh, "anchor", &a) == ESP_OK) s_anchor = (a != 0);
+        nvs_close(nh);
+    }
+
     s_initialized = true;
     s_peer_count = 0;
     s_rx_work_valid = false;
@@ -240,9 +318,9 @@ int quartz_mesh_init(void) {
     uint8_t cur_ch = 0;
     wifi_second_chan_t cur_2nd = WIFI_SECOND_CHAN_NONE;
     esp_wifi_get_channel(&cur_ch, &cur_2nd);
-    ESP_LOGI(TAG, "ESP-NOW mesh initialized (MAC %02x%02x%02x%02x%02x%02x, ch %d)",
+    ESP_LOGI(TAG, "ESP-NOW mesh initialized (MAC %02x%02x%02x%02x%02x%02x, ch %d, anchor %s)",
              s_mymac[0], s_mymac[1], s_mymac[2], s_mymac[3], s_mymac[4], s_mymac[5],
-             cur_ch);
+             cur_ch, s_anchor ? "ON" : "off");
 
     /* Initial HELLO */
     send_hello();
@@ -314,17 +392,89 @@ int quartz_mesh_get_work(qz_block_template_t *tmpl) {
     return 0;
 }
 
-int quartz_mesh_get_found(uint8_t header[80], uint64_t *nonce) {
+int quartz_mesh_get_found(uint8_t header[80], uint64_t *nonce, uint8_t src_mac[6]) {
     if (!s_initialized || !s_rx_found_valid || !header || !nonce) return -1;
 
     memcpy(header, s_rx_found.header, 80);
     *nonce = s_rx_found.nonce;
+    if (src_mac) memcpy(src_mac, s_rx_found_src, 6);
     s_rx_found_valid = false;  /* consume */
     return 0;
 }
 
+/* phase1-B: cluster anchor mode ---------------------------------------- */
+
+void quartz_mesh_set_anchor(bool on) {
+    s_anchor = on;
+    nvs_handle_t h;
+    if (nvs_open("qz_mesh", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "anchor", on ? 1 : 0);
+        nvs_commit(h);
+        nvs_close(h);
+    } else {
+        ESP_LOGW(TAG, "Anchor mode NOT persisted — nvs_open(qz_mesh) failed");
+    }
+    apply_anchor_caps();
+    ESP_LOGW(TAG, "Anchor mode %s — own mining %s", on ? "ON" : "off",
+             on ? "paused; serving work + relaying cluster finds" : "resumes");
+    if (!s_initialized) {
+        ESP_LOGW(TAG, "(mesh not up yet — HELLO caps apply when mesh starts)");
+    } else {
+        send_hello();   /* re-announce caps immediately */
+    }
+}
+
+bool quartz_mesh_anchor_active(void) {
+    return s_anchor;
+}
+
+void quartz_mesh_send_result(const uint8_t finder_mac[6], const uint8_t header[80],
+                             uint64_t nonce, uint8_t outcome, uint32_t height) {
+    if (!s_initialized || !finder_mac || !header) return;
+
+    qz_mesh_result_t pkt = {0};
+    pkt.type = QZ_MESH_RESULT;
+    memcpy(pkt.header_prefix, header, sizeof(pkt.header_prefix));
+    pkt.nonce = nonce;
+    pkt.outcome = outcome;
+    pkt.height = height;
+    esp_now_send(finder_mac, (uint8_t *)&pkt, sizeof(pkt));
+    ESP_LOGI(TAG, "RESULT → finder %02x%02x%02x%02x%02x%02x (outcome %u, height %u)",
+             finder_mac[0], finder_mac[1], finder_mac[2],
+             finder_mac[3], finder_mac[4], finder_mac[5], outcome, height);
+}
+
+/* phase1-C: member side — is an anchor currently in the peer table?
+ * True while any peer's HELLO announced QZ_CAP_IS_ANCHOR (the entry is
+ * pruned ~120 s after its last HELLO like any peer). Members keep their
+ * own FOUND relay suppressed while this holds so one board submits per
+ * find instead of the whole cluster. */
+bool quartz_mesh_anchor_present(void) {
+    if (!s_initialized) return false;
+    for (int i = 0; i < s_peer_count; i++) {
+        if (s_peers[i].caps & QZ_CAP_IS_ANCHOR) return true;
+    }
+    return false;
+}
+
+/* phase1-C: member side — consume a directed RESULT frame sent by an
+ * anchor reporting what happened to our find. Returns 0 and fills
+ * header_prefix/nonce/outcome/height when a report is pending (any
+ * out-param may be NULL), -1 otherwise. */
+int quartz_mesh_get_result(uint8_t header_prefix[16], uint64_t *nonce,
+                           uint8_t *outcome, uint32_t *height) {
+    if (!s_initialized || !s_rx_result_valid) return -1;
+    if (header_prefix) memcpy(header_prefix, s_rx_result.header_prefix, 16);
+    if (nonce) *nonce = s_rx_result.nonce;
+    if (outcome) *outcome = s_rx_result.outcome;
+    if (height) *height = s_rx_result.height;
+    s_rx_result_valid = false;
+    return 0;
+}
+
 void quartz_mesh_update_caps(uint8_t caps) {
-    s_caps = caps;
+    s_caps_req = caps;
+    apply_anchor_caps();   /* phase1-B: keep IS_ANCHOR/IS_MINING honest */
     if (s_initialized) send_hello();
 }
 

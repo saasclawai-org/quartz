@@ -114,9 +114,22 @@ int quartz_mining_get_work_for(const char *address, qz_block_template_t *tmpl);
 
 /**
  * Submit a found block (nonce that meets target).
- * Returns QZ_OK if accepted by node.
+ *
+ * phase1-A result codes:
+ *   0 = landed — 2xx reply with "status":"accepted" (templates mode)
+ *       or "adopted" (adopt mode)
+ *  -1 = Wi-Fi offline
+ *  -2 = transport failure (no HTTP reply: connect/DNS/socket) — caller
+ *       may stash and retry
+ *  -3 = node refusal (4xx/5xx, or a reply without an accepted/adopted
+ *       status) — definitive; caller must NOT stash/retry. reason (if
+ *       non-NULL) receives "HTTP <code>: <node error text>".
+ * landed_height (if non-NULL) receives the landed block height from the
+ *       node's "block_height" reply field on success (0 otherwise) —
+ *       phase1-B anchors forward it to the finder in the RESULT frame.
  */
-int quartz_mining_submit(const char *job_id, uint64_t nonce, const uint8_t header[80]);
+int quartz_mining_submit(const char *job_id, uint64_t nonce, const uint8_t header[80],
+                         char *reason, size_t reason_sz, uint32_t *landed_height);
 
 /**
  * Check if the node is reachable.

@@ -86,6 +86,17 @@ void quartz_display_connecting(void);
 /* Error screen */
 void quartz_display_error(const char *msg);
 
+/* phase1-A: persistent one-line warning on the mining screen ("NOT
+ * REGISTERED" on a 403 allowlist refusal; NULL clears). Rendered by the
+ * per-target mining_stats. */
+void quartz_display_set_warning(const char *msg);
+
+/* phase1-C: cluster RESULT verdict on the mining-screen status line —
+ * what the anchor reported about our relayed find ("LANDED #12345").
+ * Holds the line ~60 s (ok=green), then the persistent warning (if
+ * any) returns. Rendered by the per-target mining_stats. */
+void quartz_display_set_result(const char *msg, bool ok);
+
 /* Message display (latest message from the chain) */
 void quartz_display_message(const char *from, const char *text, int block_height);
 
