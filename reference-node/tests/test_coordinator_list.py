@@ -1,9 +1,11 @@
 """
 Coordinator list (2026-12-29, Norman's decision): a wallet on the coordinator
 list may hand in OTHER boards' finds (it is the submitter), but a
-coordinator-only wallet may not mine. In-process QuartzAPIHandler on an
-ephemeral loopback port; every file location the handlers touch is pointed at
-tmp_path, so nothing here touches the running node or its lists.
+coordinator-only wallet may not mine — a find whose template pays a
+coordinator is refused whoever hands it in (2026-12-30: the relay path was
+open for one night). In-process QuartzAPIHandler on an ephemeral loopback
+port; every file location the handlers touch is pointed at tmp_path, so
+nothing here touches the running node or its lists.
 """
 
 import json
@@ -106,6 +108,11 @@ def _submit(base, address, header=b'\x11' * 80, nonce=5):
         'address': address, 'hashrate': 10, 'gates': ''})
 
 
+def _serve_find_paying(chain, owner, header):
+    chain._p1_templates = {
+        'tpl_test': {'hdr_bytes': header, 'address': owner, 'target_bits': 12}}
+
+
 # ---------------------------------------------------------------------------
 # 1. The door: unknown wallets are refused exactly as before
 # ---------------------------------------------------------------------------
@@ -125,30 +132,40 @@ def test_coordinator_passes_the_door(node_server):
 
 
 # ---------------------------------------------------------------------------
-# 2. Coordinators do not mine: a find on the coordinator's OWN template
-#    is refused, with a reason that names the rule
+# 2. Coordinators do not mine — enforced on the FIND, not the submitter
 # ---------------------------------------------------------------------------
 
-def test_coordinator_own_find_is_refused(node_server):
+def test_coordinator_handing_in_its_own_find_is_refused(node_server):
     coord = _address(b'\x03')
     _write_list(node_server['coords'], [coord])
     header = bytes(range(80))
-    node_server['chain']._p1_templates = {
-        'tpl_test': {'hdr_bytes': header, 'address': coord, 'target_bits': 12}}
+    _serve_find_paying(node_server['chain'], coord, header)
     status, body = _submit(node_server['base'], coord, header=header, nonce=7)
     assert status == 400
     assert body['error'] == 'rejected: coordinator wallets do not mine'
 
 
-def test_the_rule_is_only_for_coordinator_only_wallets():
+def test_miner_relaying_a_coordinator_find_is_refused(node_server):
+    """The hole closed on 2026-12-30: a neighbour relaying the coordinator's
+    FOUND frame used to land the block and pay the coordinator."""
+    coord, miner = _address(b'\x06'), _address(b'\x09')
+    _write_list(node_server['coords'], [coord])
+    _write_list(node_server['miners'], [miner])
+    header = bytes(range(80))
+    _serve_find_paying(node_server['chain'], coord, header)
+    status, body = _submit(node_server['base'], miner, header=header, nonce=9)
+    assert status == 400
+    assert body['error'] == 'rejected: coordinator wallets do not mine'
+
+
+def test_the_rule_is_only_for_finds_that_pay_a_coordinator_only_wallet():
     a, b = 'A', 'B'
-    f = testnet._coordinator_self_mine
-    assert f(a, a, set(), {a}) is True          # coordinator, own template
-    assert f(a, b, set(), {a}) is False         # coordinator relaying someone else
-    assert f(a, '', set(), {a}) is False        # address-less template
-    assert f(a, a, {a}, {a}) is False           # also a miner → may mine
-    assert f(a, a, {a}, set()) is False         # plain miner
-    assert f('', '', set(), {''}) is False      # no address at all
+    f = testnet._coordinator_find
+    assert f(a, set(), {a}) is True          # find pays a coordinator
+    assert f(b, set(), {a}) is False         # find pays a miner (relay is fine)
+    assert f(a, {a}, {a}) is False           # also a miner → may mine
+    assert f(b, {b}, set()) is False         # plain miner
+    assert f('', set(), {a}) is False        # address-less template
 
 
 # ---------------------------------------------------------------------------
@@ -179,7 +196,6 @@ def test_coordinators_endpoint_lists_the_file(node_server):
 
 def test_missing_file_means_no_coordinators(node_server):
     os.unlink(node_server['coords'])
-    monkey = testnet._coordinators_cache
-    monkey['mtime'] = None
+    testnet._coordinators_cache['mtime'] = None
     status, body = _call('GET', node_server['base'] + '/api/v1/coordinators')
     assert status == 200 and body['count'] == 0

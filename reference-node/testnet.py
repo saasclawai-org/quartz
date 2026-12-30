@@ -1876,7 +1876,10 @@ def _load_allowed_miners():
 # === 2026-12-29: coordinator list (Norman's decision — phase 1) ===
 # A coordinator hands in OTHER boards' finds: it is the submitter, the
 # matched template's coinbase pays the finder. A coordinator-only wallet may
-# not mine — a submit on its OWN template is refused at /mining/submit, and
+# not mine — ANY find whose template pays a coordinator-only wallet is
+# refused at /mining/submit, whoever hands it in (2026-12-30: checking only
+# the submitter left the relay path open — a neighbour relayed a
+# coordinator's FOUND frames and the coordinator was paid for 25 blocks).
 # /mining/register refuses coordinator wallets. No API writes this file yet:
 # who may become a coordinator is an open rule question, so it is managed by
 # hand like the miner list. Hot-reloads on mtime.
@@ -1906,12 +1909,14 @@ def _load_coordinators():
     return addrs
 
 
-def _coordinator_self_mine(miner_addr, template_addr, miners, coordinators):
-    """True when a coordinator-only submitter hands in a find on its OWN
-    template (the coinbase would pay the submitter): coordinators do not
-    mine. An address that is also on the miner list is a miner and may."""
-    return (bool(miner_addr) and miner_addr in coordinators
-            and miner_addr not in miners and template_addr == miner_addr)
+def _coordinator_find(template_addr, miners, coordinators):
+    """True when the matched template pays a coordinator-only wallet: the
+    block's coinbase would credit a coordinator, and coordinators do not
+    mine — no matter who hands the find in (the coordinator itself, or a
+    neighbour relaying its FOUND frame). An address that is also on the
+    miner list is a miner and may."""
+    return (bool(template_addr) and template_addr in coordinators
+            and template_addr not in miners)
 
 
 # === 2026-12-14 v2: registered mining keys (keyed-gate verification) ===
@@ -3296,11 +3301,12 @@ class QuartzAPIHandler(BaseHTTPRequestHandler):
                         _reject = 'unknown template (stale or unserved)'
                     elif _n is None:
                         _reject = 'bad nonce'
-                    elif _coordinator_self_mine(miner_addr, _tpl.get('address') or '',
-                                                _miners_now, _coord_now):
+                    elif _coordinator_find(_tpl.get('address') or '',
+                                          _miners_now, _coord_now):
                         _reject = 'coordinator wallets do not mine'
-                        print("⛏ SUBMIT REJECTED: %s is a coordinator — own-template find refused"
-                              % (miner_addr or '-')[:16], flush=True)
+                        print("⛏ SUBMIT REJECTED: find pays coordinator %s — handed in by %s"
+                              % ((_tpl.get('address') or '-')[:16], (miner_addr or '-')[:16]),
+                              flush=True)
                     if _reject:
                         _vs = getattr(self.chain, '_verify_stats', None)
                         if _vs is not None:
