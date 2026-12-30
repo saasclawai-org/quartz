@@ -12,6 +12,7 @@ idf_component_register(
         "quartz_crypto.c"
         "quartz_display.c"
         "quartz_wifi.c"
+        "quartz_http_parse.c"
         "quartz_ota.c"
         "quartz_puf.c"
         "quartz_wots.c"

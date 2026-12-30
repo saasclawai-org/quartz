@@ -14,6 +14,7 @@
 #include "quartz_wifi.h"
 #include "quartz.h"
 #include "quartz_ota.h"   /* v090: work-poll hooks feed the OTA scheduler */
+#include "quartz_http_parse.h" /* streaming HTTP reply parser (body-only) */
 #include <string.h>
 #include <stdio.h>
 
@@ -611,38 +612,36 @@ static int http_request(const char *method, const char *path,
     }
     send(sock, req, req_len, 0);
 
-    /* Read response */
-    int total = 0;
-    while (total < (int)resp_size - 1) {
-        int n = recv(sock, response + total, resp_size - total - 1, 0);
-        if (n <= 0) break;
-        total += n;
+    /* Read response — stream parse: headers are discarded byte-by-byte as
+     * they arrive (through Cloudflare a reply carries ~766 B of headers,
+     * which used to fill the caller's body buffer before the JSON body ever
+     * landed), and only body bytes are copied out. Chunked replies are
+     * decoded on the fly. Piece buffer + parser scratch ≈ 0.5 KB — task
+     * stacks already carry req[1024]/body[1600]/response[], so this stays
+     * a small fixed window on purpose. */
+    qz_http_parser_t hp;
+    qz_http_parser_init(&hp, response, resp_size);
+    char piece[256];
+    int n;
+    while ((n = recv(sock, piece, sizeof(piece), 0)) > 0) {
+        qz_http_parser_feed(&hp, piece, (size_t)n);
+        if (qz_http_parser_finished(&hp)) break;
     }
-    response[total] = '\0';
     close(sock);
 
     /* phase1-A: surface the HTTP status code to callers — the reply body
      * alone used to be the only signal, so a 403 refusal was
-     * indistinguishable from a 200 accept. */
-    if (status_out) {
-        if (strncmp(response, "HTTP/", 5) == 0) {
-            const char *sp = strchr(response, ' ');
-            if (sp) *status_out = atoi(sp + 1);
-        }
-    }
+     * indistinguishable from a 200 accept. hp.status is 0 unless the reply
+     * started with "HTTP/1.x NNN", same signal the old response-buffer
+     * sniff produced. */
+    if (status_out) *status_out = hp.status;
 
-    /* Find body (after \r\n\r\n) */
-    char *resp_body = strstr(response, "\r\n\r\n");
-    if (resp_body) {
-        resp_body += 4;
-        /* Move body to start of buffer */
-        int body_len = total - (resp_body - response);
-        memmove(response, resp_body, body_len);
-        response[body_len] = '\0';
-        return body_len;
-    }
-
-    return total;
+    /* Old contract kept: a reply truncated before the header terminator
+     * leaves the raw partial bytes in the buffer and returns their capped
+     * count (positive = got something); a parsed reply returns the decoded
+     * body length. n <= 0 still means transport failure. */
+    if (!hp.headers_done) return (int)hp.raw_mirrored;
+    return (int)hp.body_len;
 }
 
 /* Public wrapper for HTTP requests (used by agent module) */
