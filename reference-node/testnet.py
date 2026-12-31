@@ -1806,14 +1806,16 @@ def _p1_verify_one(chain, job_id, nonce, header_hex, miner_addr):
     if len(header_bytes) == 80 and job is not None:
         try:
             from quartz.crystal_hash import (crystal_hash_firmware,
-                                             check_difficulty, SCRATCHPAD_SIZE)
+                                             check_difficulty, SCRATCHPAD_SIZE,
+                                             BLANK_DEVICE_KEY)
             n = int(nonce)
             # Firmware-exact hash — try all fleet variants: scratchpad sizes
             # (16KB LITE latest classic build / 32KB older classic builds /
             # 256KB PSRAM boards) × HMAC modes (software fallback = classic
             # boards; no-injection = S3 boards whose esp_hmac call failed on
-            # an unprovisioned eFuse key). S3 boards WITH a provisioned key
-            # diverge — that trust gap is P2's attestation layer.
+            # an unprovisioned eFuse key) + the blank-key form (2026-12-31: a
+            # board with no eFuse key at all). S3 boards WITH a provisioned
+            # key diverge — that trust gap is P2's attestation layer.
             size_hit = None
             variant_hit = None
             for sz in (16384, 32768, SCRATCHPAD_SIZE):
@@ -1824,6 +1826,15 @@ def _p1_verify_one(chain, job_id, nonce, header_hex, miner_addr):
                         size_hit = sz
                         variant_hit = ('swfb' if fb else 'nohmac') + '_' + str(sz // 1024) + 'k'
                         break
+                if size_hit is None:
+                    # 2026-12-31: the blank-key form — same variant
+                    # consensus.validate_block accepts.
+                    vh = crystal_hash_firmware(header_bytes, n, scratchpad_size=sz,
+                                               software_hmac_fallback=True,
+                                               device_key=BLANK_DEVICE_KEY)
+                    if check_difficulty(vh, job['target_bits']):
+                        size_hit = sz
+                        variant_hit = 'zerokey_' + str(sz // 1024) + 'k'
                 if size_hit is not None:
                     break
             if size_hit is not None:

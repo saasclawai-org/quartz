@@ -40,6 +40,14 @@ SCRATCHPAD_SIZE = 256 * 1024  # 256KB (matches ESP32 PSRAM allocation)
 MIXING_ROUNDS = 64
 HMAC_INTERVAL = 8  # Inject HMAC every 8 rounds → 8 HMAC calls per nonce
 
+# 2026-12-31 — the BLANK device key. A board with no eFuse mining key keeps
+# s_mine_key at {0} (main.c) and still HMACs every gate with it
+# (crystal_hash_v2 takes the key unconditionally), so its work has the keyed
+# FORM under a key of 32 zero bytes. Neither keyless variant (software
+# fallback / no injection) reproduces it. Public by construction: verifying
+# it is compatibility for keyless boards, not attestation.
+BLANK_DEVICE_KEY = bytes(32)
+
 
 def crystal_hash_v2(
     header_bytes: bytes,

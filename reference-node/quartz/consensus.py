@@ -25,7 +25,8 @@ from .blockchain import (
     split_block_reward,
 )
 from .crystal_hash import (crystal_hash_verify, crystal_hash_firmware,
-                           check_difficulty, bits_to_target, SCRATCHPAD_SIZE)
+                           check_difficulty, bits_to_target, SCRATCHPAD_SIZE,
+                           BLANK_DEVICE_KEY)
 
 # P1 verification cutover (2026-12-11): PoW mode — 'legacy' = the header hash
 # is sha256(serialize(header)) (server-mined simulation blocks); 'adopt' =
@@ -785,6 +786,15 @@ def validate_block(block: Block, height: int, prev_block: Optional[Block],
                 continue
             if _kb not in _dk_opts:
                 _dk_opts.append(_kb)
+        # 2026-12-31: the blank key — what a board with no eFuse mining key
+        # hashes with (crystal_hash.BLANK_DEVICE_KEY). It was in no matrix,
+        # so such boards landed only luck passes (19 of the Heltec V3's 25
+        # blocks came through under other miners' registered keys). It goes
+        # AFTER the registry: everything that verified before is found at
+        # the same place in the order. Public by construction — this is
+        # compatibility for keyless boards, not attestation.
+        if BLANK_DEVICE_KEY not in _dk_opts:
+            _dk_opts.append(BLANK_DEVICE_KEY)
         header_hash = None
         for _cand in _cands:
             for _sz in (16384, 32768, SCRATCHPAD_SIZE):
